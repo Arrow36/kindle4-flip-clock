@@ -34,7 +34,7 @@ ORIENTATION=landscape_right
 HOUR_MODE=24
 THEME=light
 TIMEZONE=CST-8
-TIME_SYNC_TIMEOUT=20
+TIME_SYNC_TIMEOUT=26
 NTP_SERVERS="ntp1.aliyun.com ntp2.aliyun.com ntp.aliyun.com"
 AUTO_TIME_SYNC_INTERVAL_HOURS=2
 AUTO_TIME_CHECK_HOURLY=0
@@ -57,7 +57,7 @@ WIFI_FAIL_STREAK=0
 ACCUMULATED_SLEPT_SECONDS=0
 LAST_SAMPLED_VOLTAGE=""
 SETTINGS_VERSION=""
-CURRENT_SETTINGS_VERSION=9
+CURRENT_SETTINGS_VERSION=10
 SETTINGS_MIGRATED=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
@@ -183,13 +183,16 @@ load_settings() {
     if [ "$SETTINGS_VERSION" -lt 9 ]; then
       [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = "6" ] && AUTO_TIME_SYNC_INTERVAL_HOURS=2
     fi
+    if [ "$SETTINGS_VERSION" -lt 10 ]; then
+      [ "$TIME_SYNC_TIMEOUT" = "20" ] && TIME_SYNC_TIMEOUT=26
+    fi
     SETTINGS_VERSION="$CURRENT_SETTINGS_VERSION"
     SETTINGS_MIGRATED=1
   fi
   case "$ORIENTATION" in portrait|portrait_down|landscape_right|landscape_left) ;; *) ORIENTATION=landscape_right ;; esac
   case "$HOUR_MODE" in 12|24) ;; *) HOUR_MODE=24 ;; esac
   case "$THEME" in light|dark) ;; *) THEME=light ;; esac
-  is_uint "$TIME_SYNC_TIMEOUT" || TIME_SYNC_TIMEOUT=20
+  is_uint "$TIME_SYNC_TIMEOUT" || TIME_SYNC_TIMEOUT=26
   is_uint "$AUTO_TIME_SYNC_INTERVAL_HOURS" || AUTO_TIME_SYNC_INTERVAL_HOURS=2
   is_uint "$RTC_DRIFT_COMPENSATION_PPM" || RTC_DRIFT_COMPENSATION_PPM=0
   is_uint "$IDLE_SUSPEND_SECONDS" || IDLE_SUSPEND_SECONDS=15
@@ -2023,7 +2026,7 @@ main() {
   load_settings
   restore_persistent_adaptive_trim
   start_new_session_log
-  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
+  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS sync_timeout=${TIME_SYNC_TIMEOUT}s idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
   ORIGINAL_WIFI_STATE=$(wifi_get_enabled)
   case "$ORIGINAL_WIFI_STATE" in 0|1) ;; *) ORIGINAL_WIFI_STATE="" ;; esac
   log_message "startup: original Wi-Fi state=${ORIGINAL_WIFI_STATE:-unknown}"

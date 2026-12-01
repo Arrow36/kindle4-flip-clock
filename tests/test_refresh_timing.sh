@@ -12,20 +12,31 @@ log_message() { :; }
 save_settings() { :; }
 SETTINGS_VERSION=3
 RTC_WAKE_LEAD_SECONDS=2
+TIME_SYNC_TIMEOUT=45
 load_settings
-[ "$SETTINGS_VERSION" = 9 ]
+[ "$SETTINGS_VERSION" = 10 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_DRIFT_CALIBRATION" = 1 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 0 ]
 [ "$BATTERY_REFRESH_SETTLE_SECONDS" = 0 ]
+[ "$TIME_SYNC_TIMEOUT" = 26 ]
 
 SETTINGS_VERSION=8
 RTC_WAKE_LEAD_SECONDS=2
 AUTO_TIME_SYNC_INTERVAL_HOURS=6
+TIME_SYNC_TIMEOUT=20
 load_settings
-[ "$SETTINGS_VERSION" = 9 ]
+[ "$SETTINGS_VERSION" = 10 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 2 ]
+[ "$TIME_SYNC_TIMEOUT" = 26 ]
+
+SETTINGS_VERSION=9
+TIME_SYNC_TIMEOUT=30
+load_settings
+[ "$SETTINGS_VERSION" = 10 ]
+[ "$TIME_SYNC_TIMEOUT" = 30 ]
+TIME_SYNC_TIMEOUT=26
 
 NEXT_FRAME_EPOCH=120
 NEXT_DISPLAY_CLOCK=120
@@ -561,6 +572,47 @@ unset -f kill
   [ -z "${LD_PRELOAD:-}" ]
   [ -z "${FONTCONFIG_PATH:-}" ]
   [ "$PATH" = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ]
+)
+
+# Test auto_sync_past_minute_deadline & wait_for_wifi do not false-abort at :59:59 before :00:00
+(
+  . "$ROOT/kfc/src/time_sync.sh"
+  CURRENT_FRAME_EPOCH=1795291200
+  SYNC_MODE=auto
+  TIME_SYNC_TIMEOUT=2
+  sleep() { :; }
+
+  # 1. Pre-boundary start at 03:59:59 (epoch 1795291199, -1s before 04:00:00): must NOT abort
+  date() { echo 1795291199; }
+  if auto_sync_past_minute_deadline 38; then exit 1; fi
+  LOGGED_SYNC=""
+  time_sync_log() { LOGGED_SYNC="${LOGGED_SYNC}${1};"; }
+  wait_for_wifi || true
+  [ -z "$LOGGED_SYNC" ]
+
+  # 2. Mid-minute at 04:00:25 (+25s < 38s): must NOT abort
+  date() { echo 1795291225; }
+  if auto_sync_past_minute_deadline 38; then exit 1; fi
+
+  # 3. Genuine minute deadline at 04:00:38 (+38s >= 38s): MUST abort cleanly
+  date() { echo 1795291238; }
+  auto_sync_past_minute_deadline 38
+  [ "$DEADLINE_OBSERVED_SEC" = "38" ]
+  LOGGED_SYNC=""
+  if wait_for_wifi; then exit 1; fi
+  [ "$LOGGED_SYNC" = "Wi-Fi connection aborted: minute deadline reached (38s >= 38s);" ]
+
+  # 4. Forward clock jump during Wi-Fi association (+125s >= 60s): must NOT abort pre-jump SNTP
+  date() { echo 1795291325; }
+  if auto_sync_past_minute_deadline 40; then exit 1; fi
+
+  # 5. Fallback when CURRENT_FRAME_EPOCH is unset: :59 does NOT abort, :42 DOES abort
+  CURRENT_FRAME_EPOCH=""
+  date() { echo 1795291199; }
+  if auto_sync_past_minute_deadline 38; then exit 1; fi
+  date() { echo 1795291242; }
+  auto_sync_past_minute_deadline 38
+  [ "$DEADLINE_OBSERVED_SEC" = "42" ]
 )
 
 rm -rf "$RUNTIME_DIR"

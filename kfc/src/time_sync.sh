@@ -42,15 +42,41 @@ wifi_set_enabled() {
   fi
 }
 
+# Returns 0 if automatic top-of-the-hour sync has reached its safety deadline
+# ($1 seconds into the target :00 minute), while never false-aborting when a
+# fast full_refresh finishes slightly before :00:00 (at :59:58..:59:59).
+auto_sync_past_minute_deadline() {
+  DEADLINE_LIMIT_SEC="$1"
+  DEADLINE_OBSERVED_SEC=0
+  DEADLINE_NOW_EPOCH=$(date +%s 2>/dev/null)
+  case "$DEADLINE_NOW_EPOCH" in ''|*[!0-9]*) return 1 ;; esac
+  case "${CURRENT_FRAME_EPOCH:-}" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$CURRENT_FRAME_EPOCH" -gt 0 ]; then
+        MINUTE_OFFSET_SEC=$((DEADLINE_NOW_EPOCH - CURRENT_FRAME_EPOCH))
+        [ "$MINUTE_OFFSET_SEC" -lt 0 ] && return 1
+        if [ "$MINUTE_OFFSET_SEC" -ge "$DEADLINE_LIMIT_SEC" ] && [ "$MINUTE_OFFSET_SEC" -lt 60 ]; then
+          DEADLINE_OBSERVED_SEC="$MINUTE_OFFSET_SEC"
+          return 0
+        fi
+        return 1
+      fi
+      ;;
+  esac
+  DEADLINE_OBSERVED_SEC=$((DEADLINE_NOW_EPOCH % 60))
+  if [ "$DEADLINE_OBSERVED_SEC" -ge "$DEADLINE_LIMIT_SEC" ] && [ "$DEADLINE_OBSERVED_SEC" -lt 55 ]; then
+    return 0
+  fi
+  return 1
+}
+
 wait_for_wifi() {
   WAITED=0
   while [ "$WAITED" -lt "$TIME_SYNC_TIMEOUT" ]; do
-    if [ "${SYNC_MODE:-}" = "auto" ]; then
-      CURRENT_SEC=$(( $(date +%s) % 60 ))
-      if [ "$CURRENT_SEC" -ge 38 ]; then
-        time_sync_log "Wi-Fi connection aborted: minute deadline reached (${CURRENT_SEC}s >= 38s)"
-        return 1
-      fi
+    if [ "${SYNC_MODE:-}" = "auto" ] && auto_sync_past_minute_deadline 38; then
+      time_sync_log "Wi-Fi connection aborted: minute deadline reached (${DEADLINE_OBSERVED_SEC}s >= 38s)"
+      return 1
     fi
     WIFI_STATE=$(/usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
     [ "$WIFI_STATE" = "CONNECTED" ] && return 0
@@ -115,13 +141,10 @@ time_sync_now() {
       ;;
   esac
 
-  if [ "$SYNC_MODE" = "auto" ]; then
-    CURRENT_SEC=$(( $(date +%s) % 60 ))
-    if [ "$CURRENT_SEC" -ge 40 ]; then
-      time_sync_log "auto sync aborted: minute deadline reached (${CURRENT_SEC}s >= 40s)"
-      wifi_set_enabled 0
-      return 1
-    fi
+  if [ "$SYNC_MODE" = "auto" ] && auto_sync_past_minute_deadline 40; then
+    time_sync_log "auto sync aborted: minute deadline reached (${DEADLINE_OBSERVED_SEC}s >= 40s)"
+    wifi_set_enabled 0
+    return 1
   fi
 
   if [ "$SYNC_MODE" = "check_only" ]; then

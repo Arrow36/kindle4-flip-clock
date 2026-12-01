@@ -2,13 +2,24 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.5** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.6.6** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.6.6 (9.13-day battery milestone, fix `:59:59` pre-boundary auto-sync false abort & extend Wi-Fi timeout to 26s)
+
+Based on 219.20 hours (9.13 days, `100% / 4147mV -> 2% / 3450mV`, `0.447%/h` average drain, `5.22%` CPU awake duty cycle / `94.78%` deep sleep, `99.985%` partial-refresh hit rate across 12,929 ordinary minutes, started directly after a Duokan `Exit 4` hot-switch) of full-cycle empirical telemetry in v2.6.5 (`kfc.log`, 16,038 lines):
+
+1. **Fix Pre-Boundary `:59:59` Auto-Sync False Abort (`auto_sync_past_minute_deadline` in `time_sync.sh`)**:
+   - **Rationale**: With v2.6.5 reducing hourly `full_refresh` duration to `180–190ms`, top-of-the-hour updates (started `700ms` early) frequently finished at `XX:59:59.52` (~0.5s before `:00:00`) and spawned `time_sync_now "auto"` while the wall clock was still at second `59`. Checking `$(date +%s) % 60 >= 38` mistook `XX:59:59` for `YY:00:59`, immediately aborting Wi-Fi (`59s >= 38s`, 24 occurrences in 9.13 days) and triggering multi-hour failure backoff (`39.0h` / `19.1h` blind drift).
+   - **Implementation**: Evaluates the `+38s` / `+40s` minute deadline directly against `CURRENT_FRAME_EPOCH` (`0 <= NOW - CURRENT_FRAME_EPOCH < 60`, with a `< 55` fallback guard when unset), eliminating pre-boundary false aborts and wasted RF power-ups.
+2. **Extend Default Second-Wave Wi-Fi Timeout to `26s` (Settings Schema v10)**:
+   - **Rationale**: Across 53 successful Wi-Fi associations, connection times clustered into a primary wave (`6–11s`, 45 connects) and a second retry wave (`16–19s`, 7 connects) cut off at `TIME_SYNC_TIMEOUT=20`.
+   - **Implementation**: Raises default `TIME_SYNC_TIMEOUT` from `20s` to **`26s`** (auto-migrated for existing `SETTINGS_VERSION < 10` configs using `20s` while preserving custom values and staying 12s ahead of the `38s` minute deadline) to capture second-wave associations and keep time error within `±15s`.
 
 ## What changed in 2.6.5 (Eliminate Duokan hot-switch `LD_LIBRARY_PATH`/`LD_PRELOAD` FUSE slowdown & `browserd` leak, 3s sanitization & anti-oscillation drift convergence)
 

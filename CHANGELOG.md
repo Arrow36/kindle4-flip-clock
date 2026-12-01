@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## 2.6.6 - 2026-12-01
+
+Based on 219.20-hour (9.13-day, `100% -> 2%`, `0.447%/h` average drain, `5.22%` CPU awake duty cycle / `94.78%` deep sleep, `99.985%` partial-refresh hit rate across 12,929 ordinary minutes, `190ms` median PNG full refresh, launched directly after a Duokan `Exit 4` hot-switch) full-cycle empirical telemetry of v2.6.5 (`kfc.log`, 16,038 lines).
+
+### Fixed
+
+- **Pre-Boundary `:59:59` Auto-Sync False Abort (`auto_sync_past_minute_deadline` in `time_sync.sh`)**:
+  - After v2.6.5 reduced hourly `full_refresh` execution to `180–190ms`, top-of-the-hour redraws (triggered with a `700ms` centering lead) frequently completed ~`480ms` *before* `:00:00` (`XX:59:59.52`) and spawned background `time_sync_now "auto"` at `XX:59:59.85`. Previously, `wait_for_wifi()` evaluated `$(date +%s) % 60 >= 38`, mistaking `59` seconds of the outgoing minute (`-0.15s` before `:00:00`) for `+59s` past `:00:00`, immediately aborting Wi-Fi (`59s >= 38s`, observed 24 times in 9.13 days) and pushing `WIFI_FAIL_STREAK` into multi-hour backoff (`39.0h` / `19.1h` blind intervals).
+  - Added `auto_sync_past_minute_deadline()` in `time_sync.sh` to measure elapsed seconds directly against `CURRENT_FRAME_EPOCH` (`0 <= NOW - CURRENT_FRAME_EPOCH < 60`, with a `< 55` guard fallback when unset), allowing pre-`:00` starts to proceed normally while still aborting cleanly at `+38s` / `+40s` to protect `:01` transitions and preserving forward `--pre-jump` SNTP runs.
+
+### Changed
+
+- **Extended Second-Wave Wi-Fi Association Timeout (`TIME_SYNC_TIMEOUT=26`, Settings Schema v10)**:
+  - Empirical distribution across 53 successful Wi-Fi associations showed two distinct DHCP/WPA waves: `6–11s` (45 connects) and `16–19s` (7 connects), truncated sharply at `TIME_SYNC_TIMEOUT=20`.
+  - Widened the default `TIME_SYNC_TIMEOUT` from `20s` to `26s` (auto-migrated for existing `SETTINGS_VERSION < 10` configs still on the default `20s`, while preserving custom timeouts and staying 12s clear of the `38s` minute safety deadline) to capture second-wave Wi-Fi associations instead of wasting 20s of RF power on near-miss timeouts.
+
 ## 2.6.5 - 2026-11-22
 
 Based on controlled A/B native cold-boot vs Duokan `"Switch to kindle"` (`Exit 4`) hot-switch diagnostics (`kfc.log` / `DIAGNOSTIC.log`) and multi-hour convergence telemetry, eliminating the root cause of the residual ~3x post-Duokan slowdown and FUSE I/O drain.
