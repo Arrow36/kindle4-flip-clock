@@ -2,13 +2,30 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.6** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.6.7** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.6.7 (8.90-day full-cycle telemetry: remove `lead=3` oscillation, real-time `rtc_late` feedforward, zero-tempfile IPC & `wifid` stall recovery)
+
+Based on 213.70 hours (8.90 days, `100% / 4160mV -> 1% / 3427mV`, `0.463%/h` average drain, `5.36%` CPU awake duty cycle / `94.64%` deep sleep, `100%` partial-refresh hit rate across `12,609` ordinary minutes, `0` pre-boundary `:59:59` false aborts, `98.57%` `< 60s` clock accuracy) of full-cycle empirical telemetry in v2.6.6 (`kfc.log`, 15,539 lines):
+
+1. **Remove Hour-Wide `EFFECTIVE_PPM < -3000` (`lead=3`) Oscillation & Awake-Time Bug (`wait_for_event_or_minute`)**:
+   - **Rationale**: Across all 6 intervals (`12.8h`) where `EFFECTIVE_PPM < -3000`, extending `EFFECTIVE_WAKE_LEAD` to `3s` while leaving `REFRESH_LEAD_SECONDS=2` wasted `+0.9s/min` spinning in `pause_briefly` (`3.49s/min` vs `3.00s/min`) and shifted the `echo mem` phase by `+2,500 PPM`, causing 100% (6/6) hourly oscillation across `-3000 PPM`.
+   - **Implementation**: Keeps wake lead uniformly at `RTC_WAKE_LEAD_SECONDS` (`2s`; measured `forward 1s` minutes under `lead=2` already have a `+120ms` median `start_offset_ms`).
+2. **Real-Time `rtc_late` Phase-Flip Drift Feedforward (`record_rtc_resume_lateness` & `update_adaptive_drift_trim`)**:
+   - **Rationale**: 9-day telemetry revealed a strong linear correlation (`r = +0.8969` over 81 `lead=2` intervals) between hardware suspend/resume drift and interval mean `rtc_late`, exposing `±5,000 PPM` regime flips within 15 minutes without extra Wi-Fi.
+   - **Implementation**: Tracks `rtc_late` via integer EWMA (`1/16`), applies `K = 8500 PPM/s` feedforward (`±6000 PPM` cap) once shifted `>= 200ms` after 10 samples, breaks cruise (`streak=0`) on `>= 300ms` flips, and cleanly absorbs `AVG_FF_PPM` into `ADAPTIVE_PPM_TRIM` on the next SNTP sync (offline replay reduced max error from `85.7s` to `43.6s` and lifted `< 60s` accuracy to `100.0%`).
+3. **Zero-Tempfile Inline Reply-FIFO IPC & Per-Minute Fork Reduction (`render_server.lua`, `start.sh`)**:
+   - **Implementation**: Sends `STATUS_PATH="-"` when `RENDER_REPLY_READY=1` so `render_server.lua` writes single-line replies directly over `fd 9`, eliminating ~50,000 tmpfs status files and ~100,000 `rm` forks per 9-day cycle; replaces per-minute subshells with zero-fork `format_cs_into` / `compute_effective_ppm`, uses single-shot `usleep` in `sleep_until_monotonic_centiseconds`, and closes `fd 8/9` in background workers.
+4. **Refined Default Partial Refresh Duration (`PARTIAL_REFRESH_DURATION_MS=600`, Settings Schema v11)**:
+   - **Implementation**: Lowers default `PARTIAL_REFRESH_DURATION_MS` from `800ms` to `600ms` (`800ms` total settle hold including `200ms` margin; auto-migrated for `SETTINGS_VERSION < 11` while preserving custom values), saving ~`0.20s/min` and centering flips closer to `:00.00`.
+5. **Wi-Fi Timeout `cmState` Diagnostics & 12s `wifid` Stall Nudge (`time_sync.sh`)**:
+   - **Implementation**: Logs `cmState=...` on timeout and sends a single non-disruptive `wifi_nudge_connection()` (`enable 1` + `cmd ensureConnection wifi`) if `cmState` stays stuck in `NA`/`READY`/empty at `WAITED=12s` without interrupting active `PENDING` associations.
 
 ## What changed in 2.6.6 (9.13-day battery milestone, fix `:59:59` pre-boundary auto-sync false abort & extend Wi-Fi timeout to 26s)
 
@@ -355,22 +372,22 @@ The directional pad and right next-page key are currently unassigned.
 `kfc/settings.conf` contains:
 
 ```sh
-SETTINGS_VERSION=6
+SETTINGS_VERSION=11
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
 TIMEZONE=CST-8
-TIME_SYNC_TIMEOUT=45
+TIME_SYNC_TIMEOUT=26
 NTP_SERVERS="ntp1.aliyun.com ntp2.aliyun.com ntp.aliyun.com"
-AUTO_TIME_SYNC_INTERVAL_HOURS=1
+AUTO_TIME_SYNC_INTERVAL_HOURS=2
 AUTO_TIME_CHECK_HOURLY=0
 RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
-RTC_WAKE_LEAD_SECONDS=3
-PARTIAL_REFRESH_DURATION_MS=800
+RTC_WAKE_LEAD_SECONDS=2
+PARTIAL_REFRESH_DURATION_MS=600
 FULL_REFRESH_DURATION_MS=1400
-BATTERY_REFRESH_SETTLE_SECONDS=25
+BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
 ```

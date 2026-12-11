@@ -109,6 +109,15 @@ local function notify_reply()
 end
 
 local function publish_status(path, status, detail)
+    if path == "-" and reply_fifo then
+        if detail then
+            reply_fifo:write(status, " ", single_line(detail), "\n")
+        else
+            reply_fifo:write(status, "\n")
+        end
+        reply_fifo:flush()
+        return
+    end
     local temporary = path .. ".tmp"
     local file, open_error = io.open(temporary, "w")
     if not file then

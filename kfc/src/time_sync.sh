@@ -33,6 +33,10 @@ wifi_get_enabled() {
   /usr/bin/lipc-get-prop com.lab126.wifid enable 2>/dev/null
 }
 
+wifi_get_cm_state() {
+  /usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null
+}
+
 wifi_set_enabled() {
   /usr/bin/lipc-set-prop com.lab126.wifid enable "$1" >/dev/null 2>&1
   if [ "$1" = "0" ]; then
@@ -71,15 +75,32 @@ auto_sync_past_minute_deadline() {
   return 1
 }
 
+wifi_nudge_connection() {
+  wifi_set_enabled 1
+  /usr/bin/lipc-set-prop com.lab126.cmd ensureConnection "wifi" >/dev/null 2>&1 || true
+}
+
 wait_for_wifi() {
   WAITED=0
+  WIFI_NUDGED=0
+  LAST_WIFI_STATE=""
   while [ "$WAITED" -lt "$TIME_SYNC_TIMEOUT" ]; do
     if [ "${SYNC_MODE:-}" = "auto" ] && auto_sync_past_minute_deadline 38; then
       time_sync_log "Wi-Fi connection aborted: minute deadline reached (${DEADLINE_OBSERVED_SEC}s >= 38s)"
       return 1
     fi
-    WIFI_STATE=$(/usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
+    WIFI_STATE=$(wifi_get_cm_state)
+    LAST_WIFI_STATE="$WIFI_STATE"
     [ "$WIFI_STATE" = "CONNECTED" ] && return 0
+    if [ "$WIFI_NUDGED" = "0" ] && [ "$WAITED" -ge 12 ] && [ $((WAITED + 4)) -le "$TIME_SYNC_TIMEOUT" ]; then
+      case "$WIFI_STATE" in
+        ""|NA|READY)
+          WIFI_NUDGED=1
+          time_sync_log "Wi-Fi stalled at ${WAITED}s (cmState=${WIFI_STATE:-empty}); nudging wifid"
+          wifi_nudge_connection
+          ;;
+      esac
+    fi
     sleep 2
     WAITED=$((WAITED + 2))
   done
@@ -118,7 +139,7 @@ time_sync_now() {
   fi
 
   if ! wait_for_wifi; then
-    time_sync_log "Wi-Fi did not connect within ${TIME_SYNC_TIMEOUT}s"
+    time_sync_log "Wi-Fi did not connect within ${TIME_SYNC_TIMEOUT}s (cmState=${LAST_WIFI_STATE:-unknown})"
     wifi_set_enabled 0
     return 1
   fi

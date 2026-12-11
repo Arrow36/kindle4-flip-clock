@@ -13,30 +13,43 @@ save_settings() { :; }
 SETTINGS_VERSION=3
 RTC_WAKE_LEAD_SECONDS=2
 TIME_SYNC_TIMEOUT=45
+PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 10 ]
+[ "$SETTINGS_VERSION" = 11 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_DRIFT_CALIBRATION" = 1 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 0 ]
 [ "$BATTERY_REFRESH_SETTLE_SECONDS" = 0 ]
 [ "$TIME_SYNC_TIMEOUT" = 26 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
 
 SETTINGS_VERSION=8
 RTC_WAKE_LEAD_SECONDS=2
 AUTO_TIME_SYNC_INTERVAL_HOURS=6
 TIME_SYNC_TIMEOUT=20
+PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 10 ]
+[ "$SETTINGS_VERSION" = 11 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 2 ]
 [ "$TIME_SYNC_TIMEOUT" = 26 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
 
 SETTINGS_VERSION=9
 TIME_SYNC_TIMEOUT=30
+PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 10 ]
+[ "$SETTINGS_VERSION" = 11 ]
 [ "$TIME_SYNC_TIMEOUT" = 30 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
 TIME_SYNC_TIMEOUT=26
+
+SETTINGS_VERSION=10
+PARTIAL_REFRESH_DURATION_MS=700
+load_settings
+[ "$SETTINGS_VERSION" = 11 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 700 ]
+PARTIAL_REFRESH_DURATION_MS=600
 
 NEXT_FRAME_EPOCH=120
 NEXT_DISPLAY_CLOCK=120
@@ -51,16 +64,22 @@ sleep_until_monotonic_centiseconds() {
 
 prepare_refresh_release 119
 [ "$REFRESH_PROFILE_KIND" = digit1 ]
-[ "$REFRESH_DURATION_MS" = 800 ]
+[ "$REFRESH_DURATION_MS" = 600 ]
 [ "$REFRESH_BOUNDARY_UPTIME_CS" = 5100 ]
-[ "$REFRESH_PLANNED_START_UPTIME_CS" = 5060 ]
-[ "$TEST_SLEEP_TARGET" = 5060 ]
-[ "$(format_monotonic_centiseconds 5060)" = 50.60 ]
+[ "$REFRESH_PLANNED_START_UPTIME_CS" = 5070 ]
+[ "$TEST_SLEEP_TARGET" = 5070 ]
+[ "$(format_monotonic_centiseconds 5070)" = 50.70 ]
+format_cs_into TEST_FMT_CS 5005
+[ "$TEST_FMT_CS" = "50.05" ]
+format_cs_into TEST_FMT_CS 5070
+[ "$TEST_FMT_CS" = "50.70" ]
+if format_cs_into TEST_FMT_CS bad; then exit 1; fi
+[ "$TEST_FMT_CS" = "unknown" ]
 
 NEXT_FRAME_CHANGED_DIGITS=2
 select_refresh_profile 120
 [ "$REFRESH_PROFILE_KIND" = digit2 ]
-[ "$REFRESH_DURATION_MS" = 800 ]
+[ "$REFRESH_DURATION_MS" = 600 ]
 
 NEXT_FRAME_KIND=png
 select_refresh_profile 120
@@ -72,7 +91,7 @@ parse_partial_detail "170 612 260 178 DIGITS 1 START_CS 5058 END_CS 5133"
 [ "$PARTIAL_START_CS" = 5058 ]
 [ "$PARTIAL_END_CS" = 5133 ]
 
-# Effective PPM no longer depends on voltage; trim may drive it negative.
+# Effective PPM no longer depends on voltage; trim and feedforward may drive it negative.
 [ "$(calc_effective_ppm 4120 5400)" = "5400" ]
 [ "$(calc_effective_ppm 3800 5400)" = "5400" ]
 [ "$(calc_effective_ppm "" 5400)" = "5400" ]
@@ -82,6 +101,9 @@ parse_partial_detail "170 612 260 178 DIGITS 1 START_CS 5058 END_CS 5133"
 [ "$(calc_effective_ppm 3800 5400 -9000)" = "-3600" ]
 [ "$(calc_effective_ppm 4120 5400 9000)" = "12000" ]
 [ "$(calc_effective_ppm 4120 5400 -20000)" = "-8000" ]
+[ "$(calc_effective_ppm "" 5400 -7500 5100)" = "3000" ]
+[ "$(calc_effective_ppm "" 5400 6000 5000)" = "12000" ]
+[ "$(calc_effective_ppm "" 5400 -10000 -5000)" = "-8000" ]
 
 # Signed drift adjustment with millisecond carry.
 DRIFT_REMAINDER_MS=0
@@ -440,17 +462,67 @@ fi
 [ "$PREPARED_MINUTE" = "1" ]
 [ "$NEXT_DISPLAY_CLOCK" = "3660" ]
 
-# Test dynamic wake lead adds 1s when crystal is running slow (EFFECTIVE_PPM < -3000)
-RTC_WAKE_LEAD_SECONDS=2
-EFFECTIVE_PPM=0
-EFFECTIVE_WAKE_LEAD="$RTC_WAKE_LEAD_SECONDS"
-if [ "$EFFECTIVE_PPM" -lt -3000 ]; then EFFECTIVE_WAKE_LEAD=$((RTC_WAKE_LEAD_SECONDS + 1)); fi
-[ "$EFFECTIVE_WAKE_LEAD" = "2" ]
+# Test rtc_late feedforward: deadband, positive/negative phase flip, streak reset, and trim absorption
+CALIBRATED_LATE_MILLI=500
+reset_rtc_late_tracking
+DRIFT_CONVERGED_STREAK=5
+# 9 samples of rtc_late=1 (below 10-sample warmup): feedforward stays 0
+for _ in 1 2 3 4 5 6 7 8 9; do record_rtc_resume_lateness 1; done
+[ "$INTERVAL_LATE_COUNT" = "9" ]
+[ "$RTC_LATE_FF_PPM" = "0" ]
+[ "$DRIFT_CONVERGED_STREAK" = "5" ]
+# Continue feeding rtc_late=1 until EWMA shifts >= 300ms above 500ms baseline
+for _ in 1 2 3 4 5 6 7 8 9 10 11; do record_rtc_resume_lateness 1; done
+[ "$INTERVAL_LATE_COUNT" = "20" ]
+[ "$RTC_LATE_FF_PPM" -gt 2500 ]
+[ "$DRIFT_CONVERGED_STREAK" = "0" ]
 
-EFFECTIVE_PPM=-6258
-EFFECTIVE_WAKE_LEAD="$RTC_WAKE_LEAD_SECONDS"
-if [ "$EFFECTIVE_PPM" -lt -3000 ]; then EFFECTIVE_WAKE_LEAD=$((RTC_WAKE_LEAD_SECONDS + 1)); fi
-[ "$EFFECTIVE_WAKE_LEAD" = "3" ]
+# Feedforward absorption into ADAPTIVE_PPM_TRIM on SNTP calibration (positive & negative)
+ADAPTIVE_PPM_TRIM=-7500
+CALIBRATED_LATE_MILLI=500
+INTERVAL_LATE_SUM=22000
+INTERVAL_LATE_COUNT=20
+ACCUMULATED_SLEPT_SECONDS=3600
+ACCUMULATED_FF_MS=14400
+ACCUMULATED_FF_REM=0
+DRIFT_REMAINDER_MS=0
+get_battery_voltage() { echo 4000; }
+rm -f "$RUNTIME_DIR/battery.volt"
+# AVG_FF_PPM = 14400*1000/3600 = +4000, OFFSET_MS = -1080ms -> residual = +300ppm -> step = +100ppm -> trim += +4100 -> -3400
+printf "OFFSET_MS=-1080\nELAPSED_SEC=3600\nDRIFT_PPM=300\n" > "$SYNC_STAT_FILE"
+update_adaptive_drift_trim
+[ "$ADAPTIVE_PPM_TRIM" = "-3400" ]
+[ "$CALIBRATED_LATE_MILLI" = "1100" ]
+[ "$ACCUMULATED_FF_MS" = "0" ]
+[ "$INTERVAL_LATE_COUNT" = "0" ]
+[ "$RTC_LATE_FF_PPM" = "0" ]
+
+# Negative feedforward absorption + low-voltage clamp preserves CALIBRATED_LATE_MILLI
+ADAPTIVE_PPM_TRIM=-3400
+CALIBRATED_LATE_MILLI=1100
+INTERVAL_LATE_SUM=10000
+INTERVAL_LATE_COUNT=20
+ACCUMULATED_SLEPT_SECONDS=3600
+ACCUMULATED_FF_MS=-14400
+ACCUMULATED_FF_REM=0
+get_battery_voltage() { echo 3500; }
+printf "OFFSET_MS=1080\nELAPSED_SEC=3600\nDRIFT_PPM=-300\n" > "$SYNC_STAT_FILE"
+update_adaptive_drift_trim
+[ "$ADAPTIVE_PPM_TRIM" = "-3900" ]
+[ "$CALIBRATED_LATE_MILLI" = "1100" ]
+[ "$ACCUMULATED_FF_MS" = "0" ]
+
+# Rejected sync (< 600s elapsed) resets feedforward & lateness accumulators cleanly
+get_battery_voltage() { echo 4000; }
+ACCUMULATED_FF_MS=5000
+INTERVAL_LATE_SUM=9000
+INTERVAL_LATE_COUNT=10
+printf "OFFSET_MS=1000\nELAPSED_SEC=300\nDRIFT_PPM=500\n" > "$SYNC_STAT_FILE"
+update_adaptive_drift_trim
+[ "$ACCUMULATED_FF_MS" = "0" ]
+[ "$INTERVAL_LATE_COUNT" = "0" ]
+CALIBRATED_LATE_MILLI=""
+reset_rtc_late_tracking
 
 # Test sub-second DRIFT_REMAINDER_MS folding in update_adaptive_drift_trim
 DRIFT_CONVERGED_STREAK=1
@@ -544,6 +616,26 @@ restore_normal_priority
 [ "$RENICE_CALLS" = "-n -5 $$;0 -p 4321" ]
 unset -f nice renice
 
+# Test inline zero-tempfile FIFO reply mode (STATUS_PATH="-")
+INLINE_REPLIES="$RUNTIME_DIR/inline_replies"
+printf "OK PONG\nOK PARTIAL 170 612 260 178 DIGITS 1 START_CS 5058 END_CS 5059\nERROR boom\n" > "$INLINE_REPLIES"
+exec 9<"$INLINE_REPLIES"
+RENDER_SERVER_READY=1
+RENDER_REPLY_READY=1
+RENDER_SERVER_PID=1234
+kill() { return 0; }
+alloc_render_status_path
+[ "$STATUS_PATH" = "-" ]
+wait_renderer_reply "-"
+[ "$SERVER_REPLY" = "OK PONG" ]
+wait_renderer_reply "-"
+[ "$SERVER_REPLY" = "OK PARTIAL 170 612 260 178 DIGITS 1 START_CS 5058 END_CS 5059" ]
+if wait_renderer_reply "-"; then exit 1; fi
+if wait_renderer_reply "-"; then exit 1; fi
+exec 9<&-
+unset -f kill
+RENDER_REPLY_READY=0
+
 # Test wait_renderer_reply always drains fd 9 token even when STATUS_PATH already exists
 REPLY_TOKENS="$RUNTIME_DIR/reply_tokens"
 STATUS_FAST="$RUNTIME_DIR/status_fast"
@@ -613,6 +705,35 @@ unset -f kill
   date() { echo 1795291242; }
   auto_sync_past_minute_deadline 38
   [ "$DEADLINE_OBSERVED_SEC" = "42" ]
+
+  # 6. Stalled wifid recovery nudge fires once at WAITED=12s when cmState=READY, then connects
+  SYNC_MODE=auto
+  CURRENT_FRAME_EPOCH=1795291200
+  date() { echo 1795291205; }
+  TIME_SYNC_TIMEOUT=26
+  NUDGE_COUNT=0
+  LOGGED_SYNC=""
+  wifi_nudge_connection() { NUDGE_COUNT=$((NUDGE_COUNT + 1)); }
+  wifi_get_cm_state() {
+    if [ "$NUDGE_COUNT" -ge 1 ]; then
+      echo CONNECTED
+    else
+      echo READY
+    fi
+  }
+  wait_for_wifi
+  [ "$NUDGE_COUNT" = "1" ]
+  [ "$LAST_WIFI_STATE" = "CONNECTED" ]
+  [ "$LOGGED_SYNC" = "Wi-Fi stalled at 12s (cmState=READY); nudging wifid;" ]
+
+  # 7. Active PENDING association is NOT interrupted by wifid nudge, and timeout preserves cmState
+  NUDGE_COUNT=0
+  LOGGED_SYNC=""
+  wifi_get_cm_state() { echo PENDING; }
+  if wait_for_wifi; then exit 1; fi
+  [ "$NUDGE_COUNT" = "0" ]
+  [ "$LAST_WIFI_STATE" = "PENDING" ]
+  [ -z "$LOGGED_SYNC" ]
 )
 
 rm -rf "$RUNTIME_DIR"

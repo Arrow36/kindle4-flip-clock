@@ -2,13 +2,30 @@
 
 [English](README_EN.md) · 专为 Kindle 4 Non-Touch（K4NT）制作的 KUAL 全屏翻页时钟。
 
-**当前版本：2.6.6** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
+**当前版本：2.6.7** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
 
 ![kfc 预览](docs/preview.svg)
 
 它把闲置的 Kindle 4 变成一块墨水屏时钟：显示时间、公历日期、星期、农历和电量，并可通过实体按键直接切换方向、12/24 小时制和浅深色主题。
 
 > 当前版本采用“翻页钟外观 + 数字卡片缓存 + 下一分钟变化区域预生成”。普通分钟只更新发生变化的一至两个数字，不生成完整 PNG，也没有中间过渡帧。
+
+## 2.6.7 的主要修改（8.90 天完整周期遥测驱动：根除 `lead=3` 漂移震荡、`rtc_late` 零 Wi-Fi 实时前馈、零临时文件管道 IPC 与 `wifid` 假死自救）
+
+基于 v2.6.6 连续运行 **213.70 小时（8.90 天，`100% / 4160mV -> 1% / 3427mV`，均耗 `0.463%/h`，CPU 唤醒 `5.36%` / 深度休眠 `94.64%`，`12,609` 次局刷 `100%` 命中，`:59:59` 误杀 `0` 次，`< 60s` 时间准确度 `98.57%`）** 的完整周期遥测（`kfc.log`，15,539 行），针对走时极值偏差、常规分钟唤醒大头（占总唤醒 `90.5%`）与 Wi-Fi 超时占比（占射频 `57.5%`）进行了 5 项精准优化：
+
+1. **移除 `EFFECTIVE_PPM < -3000` 强制 `lead=3` 引发的闭环震荡与空等 Bug（`wait_for_event_or_minute`）**
+   - **修改理由**：9 天日志中 `EFFECTIVE_PPM < -3000` 共触发 6 个区间（`12.8h`），100% 出现双重副作用——提前 3s 醒来但刷新门槛仍为 2s 导致每分钟白白空转 `+0.9s`（`3.49s/min` vs `3.00s/min`），同时改变 `echo mem` 子秒相位引发 `+2500 PPM` 跳变，制造跨 `-3000 PPM` 阈值的持续乒乓震荡。
+   - **技术实现**：统一使用 `RTC_WAKE_LEAD_SECONDS`（`2s`）唤醒（实测 `lead=2` 下 612 次 `forward 1s` 分钟切屏中位数仅 `+120ms`），彻底消除乒乓震荡并省电。
+2. **基于 `rtc_late` 的实时漂移前馈与模态跳变检测（`record_rtc_resume_lateness`）**
+   - **修改理由**：9 天数据揭示剔除 `lead=3` 后硬件漂移与区间平均 `rtc_late` 呈强线性相关（`r = +0.8969`，81 组样本），所谓 `±5000 PPM` 双峰跳变本质是 `mxc_rtc` 整秒相位锁定，在 SNTP 运行前几小时就能通过 `rtc_late` 实时观测到。
+   - **技术实现**：每次正常唤醒以整数 EWMA（`1/16`）平滑跟踪 `rtc_late`，当相对基准偏移 `≥ 200ms`（且满 10 样本）时按 `K = 8500 PPM/s` 叠加实时前馈（限幅 `±6000 PPM`），偏移 `≥ 300ms` 同步触发 `streak=0` 提前重校，并在下次 SNTP 时将已施加的前馈均值无损吸收进 `ADAPTIVE_PPM_TRIM`（9 天离线回放将最大误差由 `85.7s` 压至 `43.6s`、`< 60s` 准确度升至 `100%`，零额外 Wi-Fi 耗电）。
+3. **双工管道零临时文件 IPC 与热路径去 Fork（`render_server.lua`、`start.sh`）**
+   - **技术实现**：`RENDER_REPLY_FIFO`（`fd 9`）就绪时直接传 `STATUS_PATH="-"`，由 `render_server.lua` 将单行回复直接写回管道，每 9 天砍掉约 5 万次 `/tmp/kfc/render-status-*` 文件创建/重命名/删除与 10 万次 `rm` 进程 fork；同步用零 fork 的 `format_cs_into` / `compute_effective_ppm` 替换子 shell，将 `sleep_until_monotonic_centiseconds` 简化为单次 `usleep`，并在后台子进程关闭 `fd 8/9`。
+4. **保守优化局刷默认稳定时间至 `600ms`（配置自动迁移至 v11）**
+   - **技术实现**：将默认 `PARTIAL_REFRESH_DURATION_MS` 由 `800ms` 调整为 `600ms`（含 `200ms` 电荷泵余量共 `800ms` 稳定等待；自动迁移旧版默认值 `800 -> 600` 并保留自定义值，启动首行新增 `partial_ms=...`），每分钟净省 `~0.20s` 唤醒并使切屏更贴近 `:00.00`。
+5. **Wi-Fi 超时 `cmState` 诊断与 12s `wifid` 假死自救（`time_sync.sh`）**
+   - **技术实现**：超时日志附带 `cmState=...` 便于定位断网根因；因 `85.1%` 正常连接在 `6–11s` 完成，若在 `WAITED=12s` 时 `cmState` 仍滞留 `NA`/`READY`/空值，则主动执行一次 `wifi_nudge_connection`（`enable 1` + `ensureConnection wifi`）唤醒假死状态，且不打断正在关联的 `PENDING`。
 
 ## 2.6.6 的主要修改（9.13 天实测续航新纪录、修复 `:59:59` 提前完赛对时误杀与放宽二波 Wi-Fi 超时至 26s）
 
@@ -396,22 +413,22 @@
 配置文件位于 `kfc/settings.conf`：
 
 ```sh
-SETTINGS_VERSION=6
+SETTINGS_VERSION=11
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
 TIMEZONE=CST-8
-TIME_SYNC_TIMEOUT=45
+TIME_SYNC_TIMEOUT=26
 NTP_SERVERS="ntp1.aliyun.com ntp2.aliyun.com ntp.aliyun.com"
-AUTO_TIME_SYNC_INTERVAL_HOURS=1
+AUTO_TIME_SYNC_INTERVAL_HOURS=2
 AUTO_TIME_CHECK_HOURLY=0
 RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
-RTC_WAKE_LEAD_SECONDS=3
-PARTIAL_REFRESH_DURATION_MS=800
+RTC_WAKE_LEAD_SECONDS=2
+PARTIAL_REFRESH_DURATION_MS=600
 FULL_REFRESH_DURATION_MS=1400
-BATTERY_REFRESH_SETTLE_SECONDS=25
+BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
 ```
@@ -429,10 +446,10 @@ LOG_MAX_BYTES=4194304
 - `RTC_DRIFT_COMPENSATION_PPM`：休眠恢复后的系统时钟基准漂移初始估计，默认 5400，`0` 禁用所有漂移补偿
 - `AUTO_DRIFT_CALIBRATION`：`1` 启用基于整点 NTP 实测偏差的闭环自适应晶振漂移校准（支持正向与负向漂移自适应追踪）；`0` 仅使用静态基准估计
 - `IDLE_SUSPEND_SECONDS`：最后一次实体键后保持清醒的秒数，默认 15，允许 5–3600
-- `RTC_WAKE_LEAD_SECONDS`：分钟边界前提前唤醒的秒数，默认 3，允许 1–10
-- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 800 毫秒，允许 100–5000
+- `RTC_WAKE_LEAD_SECONDS`：分钟边界前提前唤醒的秒数，默认 2，允许 1–10
+- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 600 毫秒，允许 100–5000
 - `FULL_REFRESH_DURATION_MS`：整点清屏重画预计可见耗时，默认 1400 毫秒，允许 100–5000
-- `BATTERY_REFRESH_SETTLE_SECONDS`：整点全刷后等待电量计稳定的秒数，默认 25，允许 0–50
+- `BATTERY_REFRESH_SETTLE_SECONDS`：整点全刷后等待电量计稳定的秒数，默认 0（使用全刷前静置开路电压采样），允许 0–50
 - `DEBUG_LOG`：`1` 记录详细的渲染、RTC 和调度信息；默认 `0`
 - `LOG_MAX_BYTES`：`kfc.log` 最大字节数，默认 4194304
 

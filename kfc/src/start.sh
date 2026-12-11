@@ -46,7 +46,7 @@ DRIFT_PPM_MIN=-8000
 DRIFT_PPM_MAX=12000
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=800
+PARTIAL_REFRESH_DURATION_MS=600
 FULL_REFRESH_DURATION_MS=1400
 BATTERY_REFRESH_SETTLE_SECONDS=0
 LAST_AUTO_SYNC_EPOCH=0
@@ -55,9 +55,17 @@ LAST_SYNC_EPOCH=0
 DRIFT_CONVERGED_STREAK=0
 WIFI_FAIL_STREAK=0
 ACCUMULATED_SLEPT_SECONDS=0
+CALIBRATED_LATE_MILLI=""
+RECENT_LATE_MILLI=""
+INTERVAL_LATE_SUM=0
+INTERVAL_LATE_COUNT=0
+RTC_LATE_FF_PPM=0
+RTC_LATE_FF_LOGGED_PPM=0
+ACCUMULATED_FF_MS=0
+ACCUMULATED_FF_REM=0
 LAST_SAMPLED_VOLTAGE=""
 SETTINGS_VERSION=""
-CURRENT_SETTINGS_VERSION=10
+CURRENT_SETTINGS_VERSION=11
 SETTINGS_MIGRATED=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
@@ -186,6 +194,9 @@ load_settings() {
     if [ "$SETTINGS_VERSION" -lt 10 ]; then
       [ "$TIME_SYNC_TIMEOUT" = "20" ] && TIME_SYNC_TIMEOUT=26
     fi
+    if [ "$SETTINGS_VERSION" -lt 11 ]; then
+      [ "$PARTIAL_REFRESH_DURATION_MS" = "800" ] && PARTIAL_REFRESH_DURATION_MS=600
+    fi
     SETTINGS_VERSION="$CURRENT_SETTINGS_VERSION"
     SETTINGS_MIGRATED=1
   fi
@@ -197,7 +208,7 @@ load_settings() {
   is_uint "$RTC_DRIFT_COMPENSATION_PPM" || RTC_DRIFT_COMPENSATION_PPM=0
   is_uint "$IDLE_SUSPEND_SECONDS" || IDLE_SUSPEND_SECONDS=15
   is_uint "$RTC_WAKE_LEAD_SECONDS" || RTC_WAKE_LEAD_SECONDS=2
-  is_uint "$PARTIAL_REFRESH_DURATION_MS" || PARTIAL_REFRESH_DURATION_MS=800
+  is_uint "$PARTIAL_REFRESH_DURATION_MS" || PARTIAL_REFRESH_DURATION_MS=600
   is_uint "$FULL_REFRESH_DURATION_MS" || FULL_REFRESH_DURATION_MS=1400
   is_uint "$BATTERY_REFRESH_SETTLE_SECONDS" || BATTERY_REFRESH_SETTLE_SECONDS=0
   case "$DEBUG_LOG" in 0|1) ;; *) DEBUG_LOG=0 ;; esac
@@ -337,10 +348,19 @@ create_render_request_fifo() {
   return 0
 }
 
+alloc_render_status_path() {
+  if [ "$RENDER_REPLY_READY" = "1" ]; then
+    STATUS_PATH="-"
+  else
+    RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
+    STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
+    rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  fi
+}
+
 ping_render_server() {
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  PING_STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
-  rm -f "$PING_STATUS_PATH" "$PING_STATUS_PATH.tmp"
+  alloc_render_status_path
+  PING_STATUS_PATH="$STATUS_PATH"
   if ! (printf 'PING\t%s\n' "$PING_STATUS_PATH" >&8) 2>/dev/null; then
     return 1
   fi
@@ -620,23 +640,93 @@ calc_battery_from_voltage() {
   fi
 }
 
-calc_effective_ppm() {
+compute_effective_ppm() {
   # $1 (battery voltage) is accepted for call compatibility but no longer used:
   # the 137-hour 2.5.3 run showed the suspend/resume drift switching between
   # regimes (about -13 to +22 s/h) independently of voltage, so the voltage
-  # curve introduced in 2.5.2 is replaced by the closed-loop estimate.
+  # curve introduced in 2.5.2 is replaced by the closed-loop estimate plus
+  # optional real-time rtc_late feedforward ($4).
   BASE_PPM="$2"
   TRIM="${3:-0}"
+  FF_PPM="${4:-0}"
   is_uint "$BASE_PPM" || BASE_PPM=0
-  [ "$BASE_PPM" -le 0 ] && { echo 0; return 0; }
+  if [ "$BASE_PPM" -le 0 ]; then
+    EFF_PPM=0
+    return 0
+  fi
   is_uint "${TRIM#-}" || TRIM=0
+  is_uint "${FF_PPM#-}" || FF_PPM=0
 
   # Positive values set the clock back after suspend; negative values move it
   # forward (the slow regime).
-  EFF_PPM=$(( BASE_PPM + TRIM ))
+  EFF_PPM=$(( BASE_PPM + TRIM + FF_PPM ))
   [ "$EFF_PPM" -lt "$DRIFT_PPM_MIN" ] && EFF_PPM="$DRIFT_PPM_MIN"
   [ "$EFF_PPM" -gt "$DRIFT_PPM_MAX" ] && EFF_PPM="$DRIFT_PPM_MAX"
+  return 0
+}
+
+calc_effective_ppm() {
+  compute_effective_ppm "$@"
   echo "$EFF_PPM"
+}
+
+reset_rtc_late_tracking() {
+  INTERVAL_LATE_SUM=0
+  INTERVAL_LATE_COUNT=0
+  RTC_LATE_FF_PPM=0
+  RTC_LATE_FF_LOGGED_PPM=0
+  ACCUMULATED_FF_MS=0
+  ACCUMULATED_FF_REM=0
+  if is_uint "$CALIBRATED_LATE_MILLI"; then
+    RECENT_LATE_MILLI="$CALIBRATED_LATE_MILLI"
+  else
+    RECENT_LATE_MILLI=""
+  fi
+}
+
+record_rtc_resume_lateness() {
+  SAMPLE_LATE="$1"
+  [ "$AUTO_DRIFT_CALIBRATION" = "1" ] || return 0
+  is_uint "$SAMPLE_LATE" || return 0
+  [ "$SAMPLE_LATE" -le 3 ] || return 0
+
+  SAMPLE_LATE_MILLI=$((SAMPLE_LATE * 1000))
+  is_uint "$INTERVAL_LATE_SUM" || INTERVAL_LATE_SUM=0
+  is_uint "$INTERVAL_LATE_COUNT" || INTERVAL_LATE_COUNT=0
+  INTERVAL_LATE_SUM=$((INTERVAL_LATE_SUM + SAMPLE_LATE_MILLI))
+  INTERVAL_LATE_COUNT=$((INTERVAL_LATE_COUNT + 1))
+
+  if ! is_uint "$RECENT_LATE_MILLI"; then
+    RECENT_LATE_MILLI="$SAMPLE_LATE_MILLI"
+  else
+    RECENT_LATE_MILLI=$(((RECENT_LATE_MILLI * 15 + SAMPLE_LATE_MILLI + 8) / 16))
+  fi
+
+  RTC_LATE_FF_PPM=0
+  if is_uint "$CALIBRATED_LATE_MILLI" && [ "$INTERVAL_LATE_COUNT" -ge 10 ]; then
+    DELTA_LATE_MILLI=$((RECENT_LATE_MILLI - CALIBRATED_LATE_MILLI))
+    ABS_DELTA_LATE_MILLI="${DELTA_LATE_MILLI#-}"
+    if [ "$ABS_DELTA_LATE_MILLI" -ge 200 ]; then
+      RTC_LATE_FF_PPM=$(((DELTA_LATE_MILLI * 8500) / 1000))
+      [ "$RTC_LATE_FF_PPM" -gt 6000 ] && RTC_LATE_FF_PPM=6000
+      [ "$RTC_LATE_FF_PPM" -lt -6000 ] && RTC_LATE_FF_PPM=-6000
+      if [ "$ABS_DELTA_LATE_MILLI" -ge 300 ] && is_uint "$DRIFT_CONVERGED_STREAK" && \
+         [ "$DRIFT_CONVERGED_STREAK" -gt 0 ]; then
+        log_message "rtc_late regime shift detected: base=${CALIBRATED_LATE_MILLI}ms recent=${RECENT_LATE_MILLI}ms ff=${RTC_LATE_FF_PPM}ppm; streak reset for 1h re-verification"
+        DRIFT_CONVERGED_STREAK=0
+      fi
+    fi
+  fi
+
+  is_uint "${RTC_LATE_FF_LOGGED_PPM#-}" || RTC_LATE_FF_LOGGED_PPM=0
+  FF_LOG_DELTA=$((RTC_LATE_FF_PPM - RTC_LATE_FF_LOGGED_PPM))
+  if [ "${FF_LOG_DELTA#-}" -ge 1000 ] || \
+     { [ "$RTC_LATE_FF_PPM" -ne 0 ] && [ "$RTC_LATE_FF_LOGGED_PPM" -eq 0 ]; } || \
+     { [ "$RTC_LATE_FF_PPM" -eq 0 ] && [ "$RTC_LATE_FF_LOGGED_PPM" -ne 0 ]; }; then
+    log_message "rtc_late feedforward: base=${CALIBRATED_LATE_MILLI:-none}ms recent=${RECENT_LATE_MILLI}ms samples=${INTERVAL_LATE_COUNT} ff=${RTC_LATE_FF_PPM}ppm"
+    RTC_LATE_FF_LOGGED_PPM="$RTC_LATE_FF_PPM"
+  fi
+  return 0
 }
 
 update_adaptive_drift_trim() {
@@ -666,7 +756,18 @@ update_adaptive_drift_trim() {
   ACCUMULATED_SLEPT_SECONDS=0
   rm -f "$RUNTIME_DIR/accumulated_slept"
 
-  is_uint "${OFFSET_MS#-}" || return 0
+  PREV_FF_MS="$ACCUMULATED_FF_MS"
+  PREV_LATE_SUM="$INTERVAL_LATE_SUM"
+  PREV_LATE_COUNT="$INTERVAL_LATE_COUNT"
+  INTERVAL_LATE_MILLI=""
+  if is_uint "$PREV_LATE_COUNT" && [ "$PREV_LATE_COUNT" -ge 15 ] && is_uint "$PREV_LATE_SUM"; then
+    INTERVAL_LATE_MILLI=$((PREV_LATE_SUM / PREV_LATE_COUNT))
+  fi
+
+  if ! is_uint "${OFFSET_MS#-}"; then
+    reset_rtc_late_tracking
+    return 0
+  fi
   ABS_RAW_OFFSET_MS="${OFFSET_MS#-}"
   is_uint "$DRIFT_CONVERGED_STREAK" || DRIFT_CONVERGED_STREAK=0
   # Dynamic error fuse: if actual offset exceeds 15s tolerance, immediately reset
@@ -679,12 +780,17 @@ update_adaptive_drift_trim() {
     DRIFT_CONVERGED_STREAK=0
   fi
 
-  is_uint "$ELAPSED_SEC" || return 0
-  [ "$ELAPSED_SEC" -ge 600 ] && [ "$ELAPSED_SEC" -le 86400 ] || return 0
+  if ! is_uint "$ELAPSED_SEC" || [ "$ELAPSED_SEC" -lt 600 ] || [ "$ELAPSED_SEC" -gt 86400 ]; then
+    reset_rtc_late_tracking
+    return 0
+  fi
 
   # Do not drop offsets > 120s; line 550 bounds DRIFT_PPM to +/-20000 PPM.
   # Dropping large offsets created a permanent calibration deadlock over multi-hour intervals.
-  [ "${OFFSET_MS#-}" -le 1800000 ] || return 0
+  if [ "${OFFSET_MS#-}" -gt 1800000 ]; then
+    reset_rtc_late_tracking
+    return 0
+  fi
 
   # When actual RTC suspend duration is tracked, compute residual drift rate
   # against actual sleep seconds rather than total wall-clock elapsed time,
@@ -699,11 +805,21 @@ update_adaptive_drift_trim() {
   fi
 
   # DRIFT_PPM is the residual rate observed while the previous effective PPM
-  # was active: positive means the clock still ran fast.
-  is_uint "${DRIFT_PPM#-}" || return 0
-  [ "${DRIFT_PPM#-}" -le 20000 ] || return 0
+  # (including any rtc_late feedforward) was active: positive means the clock still ran fast.
+  if ! is_uint "${DRIFT_PPM#-}" || [ "${DRIFT_PPM#-}" -gt 20000 ]; then
+    reset_rtc_late_tracking
+    return 0
+  fi
   if [ "${OFFSET_MS#-}" -gt 120000 ]; then
     log_message "adaptive drift calibration: large offset (${OFFSET_MS}ms); adapting trim with residual rate ${DRIFT_PPM}ppm"
+  fi
+
+  AVG_FF_PPM=0
+  if [ "$EFFECTIVE_SLEPT_SEC" -ge 300 ] && [ "$EFFECTIVE_SLEPT_SEC" -le 86400 ] && \
+     is_uint "${PREV_FF_MS#-}" && [ "${PREV_FF_MS#-}" -le 1000000 ]; then
+    AVG_FF_PPM=$(((PREV_FF_MS * 1000) / EFFECTIVE_SLEPT_SEC))
+    [ "$AVG_FF_PPM" -gt 6000 ] && AVG_FF_PPM=6000
+    [ "$AVG_FF_PPM" -lt -6000 ] && AVG_FF_PPM=-6000
   fi
 
   # Dynamic damping factor:
@@ -729,27 +845,36 @@ update_adaptive_drift_trim() {
   [ "$ADAPT_STEP" -gt "$MAX_ADAPT_STEP" ] && ADAPT_STEP="$MAX_ADAPT_STEP"
   [ "$ADAPT_STEP" -lt "-$MAX_ADAPT_STEP" ] && ADAPT_STEP="-$MAX_ADAPT_STEP"
 
+  TOTAL_TRIM_DELTA=$(( AVG_FF_PPM + ADAPT_STEP ))
+  LOW_VOLT_CLAMPED=0
   CURRENT_VOLT=""
   [ -r "$RUNTIME_DIR/battery.volt" ] && read -r CURRENT_VOLT < "$RUNTIME_DIR/battery.volt" 2>/dev/null || true
   is_uint "$CURRENT_VOLT" || CURRENT_VOLT=$(get_battery_voltage)
   if is_uint "$CURRENT_VOLT" && [ "$CURRENT_VOLT" -lt 3600 ]; then
     # Low-voltage regime damping: limit single-step trim adjustment to +/- 500 PPM
     # to prevent low-voltage crystal frequency drop from poisoning converged trim
-    if [ "$ADAPT_STEP" -gt 500 ]; then
-      ADAPT_STEP=500
-    elif [ "$ADAPT_STEP" -lt -500 ]; then
-      ADAPT_STEP=-500
+    if [ "$TOTAL_TRIM_DELTA" -gt 500 ]; then
+      TOTAL_TRIM_DELTA=500
+      LOW_VOLT_CLAMPED=1
+    elif [ "$TOTAL_TRIM_DELTA" -lt -500 ]; then
+      TOTAL_TRIM_DELTA=-500
+      LOW_VOLT_CLAMPED=1
     fi
-    log_message "adaptive drift trim: low battery damping (${CURRENT_VOLT}mV < 3600mV); step clamped to ${ADAPT_STEP}ppm"
+    log_message "adaptive drift trim: low battery damping (${CURRENT_VOLT}mV < 3600mV); step clamped to ${TOTAL_TRIM_DELTA}ppm"
   fi
 
   is_uint "${ADAPTIVE_PPM_TRIM#-}" || ADAPTIVE_PPM_TRIM=0
-  ADAPTIVE_PPM_TRIM=$(( ADAPTIVE_PPM_TRIM + ADAPT_STEP ))
+  ADAPTIVE_PPM_TRIM=$(( ADAPTIVE_PPM_TRIM + TOTAL_TRIM_DELTA ))
   # Anti-windup: keep the trim inside the range the effective PPM can use.
   TRIM_MAX=$(( DRIFT_PPM_MAX - RTC_DRIFT_COMPENSATION_PPM ))
   TRIM_MIN=$(( DRIFT_PPM_MIN - RTC_DRIFT_COMPENSATION_PPM ))
   [ "$ADAPTIVE_PPM_TRIM" -gt "$TRIM_MAX" ] && ADAPTIVE_PPM_TRIM="$TRIM_MAX"
   [ "$ADAPTIVE_PPM_TRIM" -lt "$TRIM_MIN" ] && ADAPTIVE_PPM_TRIM="$TRIM_MIN"
+
+  if [ "$LOW_VOLT_CLAMPED" = "0" ] && is_uint "$INTERVAL_LATE_MILLI"; then
+    CALIBRATED_LATE_MILLI="$INTERVAL_LATE_MILLI"
+  fi
+  reset_rtc_late_tracking
 
   echo "$ADAPTIVE_PPM_TRIM" > "$RUNTIME_DIR/adaptive_ppm.trim"
   [ -n "$TRIM_PERSIST_FILE" ] && echo "$ADAPTIVE_PPM_TRIM" > "$TRIM_PERSIST_FILE" 2>/dev/null
@@ -767,8 +892,9 @@ update_adaptive_drift_trim() {
   else
     DRIFT_CONVERGED_STREAK=0
   fi
-  NEXT_EFF_PPM=$(calc_effective_ppm "" "$RTC_DRIFT_COMPENSATION_PPM" "$ADAPTIVE_PPM_TRIM")
-  log_message "adaptive drift calibration: offset=${OFFSET_MS}ms elapsed=${ELAPSED_SEC}s slept=${EFFECTIVE_SLEPT_SEC}s residual=${DRIFT_PPM}ppm step=${ADAPT_STEP}ppm trim=${ADAPTIVE_PPM_TRIM}ppm next_eff=${NEXT_EFF_PPM}ppm streak=${DRIFT_CONVERGED_STREAK}"
+  compute_effective_ppm "" "$RTC_DRIFT_COMPENSATION_PPM" "$ADAPTIVE_PPM_TRIM" 0
+  NEXT_EFF_PPM="$EFF_PPM"
+  log_message "adaptive drift calibration: offset=${OFFSET_MS}ms elapsed=${ELAPSED_SEC}s slept=${EFFECTIVE_SLEPT_SEC}s residual=${DRIFT_PPM}ppm step=${ADAPT_STEP}ppm ff=${AVG_FF_PPM}ppm trim=${ADAPTIVE_PPM_TRIM}ppm next_eff=${NEXT_EFF_PPM}ppm streak=${DRIFT_CONVERGED_STREAK} late=${CALIBRATED_LATE_MILLI:-none}ms"
 }
 
 restore_persistent_adaptive_trim() {
@@ -907,6 +1033,18 @@ monotonic_centiseconds() {
   is_uint "$UPTIME_FRACTION" || return 1
   echo $((UPTIME_SECONDS * 100 + 1$UPTIME_FRACTION - 100))
 }
+format_cs_into() {
+  FMT_VAR="$1"
+  FMT_CS="$2"
+  if ! is_uint "$FMT_CS"; then
+    eval "$FMT_VAR=unknown"
+    return 1
+  fi
+  FMT_FRAC=$((FMT_CS % 100))
+  [ "$FMT_FRAC" -lt 10 ] && FMT_FRAC="0$FMT_FRAC"
+  eval "$FMT_VAR=\"$((FMT_CS / 100)).$FMT_FRAC\""
+  return 0
+}
 format_monotonic_centiseconds() {
   FORMAT_CS="$1"
   is_uint "$FORMAT_CS" || { echo unknown; return 1; }
@@ -917,9 +1055,7 @@ run_sleep_ms_renderer() {
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   ! next_render_in_progress || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  alloc_render_status_path
   if ! (printf 'SLEEP_MS\t%s\t%s\n' "$STATUS_PATH" "$SLEEP_REQ_MS" >&8) 2>/dev/null; then
     return 1
   fi
@@ -964,11 +1100,7 @@ sleep_until_monotonic_centiseconds() {
     SLEEP_NOW_CS=$(monotonic_centiseconds) || return 1
     SLEEP_REMAINING_CS=$((SLEEP_TARGET_CS - SLEEP_NOW_CS))
     [ "$SLEEP_REMAINING_CS" -gt 0 ] || return 0
-    if [ "$SLEEP_REMAINING_CS" -gt 10 ]; then
-      sleep_ms $(((SLEEP_REMAINING_CS - 5) * 10))
-    else
-      sleep_ms $((SLEEP_REMAINING_CS * 10))
-    fi
+    sleep_ms $((SLEEP_REMAINING_CS * 10))
   done
 }
 select_refresh_profile() {
@@ -994,9 +1126,7 @@ run_wait_until_renderer() {
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   ! next_render_in_progress || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  alloc_render_status_path
   if ! (printf 'WAIT_UNTIL\t%s\t%s\t%s\n' "$STATUS_PATH" "$WAIT_TARGET_EPOCH" "$WAIT_LEAD_MS" >&8) 2>/dev/null; then
     return 1
   fi
@@ -1073,31 +1203,37 @@ wait_renderer_reply() {
   STATUS_PATH="$1"
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  if [ "$RENDER_REPLY_READY" = "1" ]; then
-    read -r _ <&9 || true
-  fi
-  if [ ! -f "$STATUS_PATH" ]; then
-    SERVER_WAIT_DEADLINE=$(($(date +%s) + 30))
-    while [ ! -f "$STATUS_PATH" ]; do
-      if ! kill -0 "$RENDER_SERVER_PID" 2>/dev/null; then
-        return 1
-      fi
-      if [ "$RENDER_REPLY_READY" = "1" ]; then
-        read -r _ <&9 || true
-        [ -f "$STATUS_PATH" ] && break
-      fi
-      SERVER_WAIT_NOW=$(date +%s)
-      if [ "$SERVER_WAIT_NOW" -ge "$SERVER_WAIT_DEADLINE" ]; then
-        log_message "persistent renderer timed out; stopping server before fallback"
-        kill "$RENDER_SERVER_PID" 2>/dev/null
-        return 1
-      fi
-      sleep 1
-    done
-  fi
   SERVER_REPLY=""
-  read -r SERVER_REPLY < "$STATUS_PATH" 2>/dev/null || true
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  if [ "$STATUS_PATH" = "-" ] && [ "$RENDER_REPLY_READY" = "1" ]; then
+    if ! IFS= read -r SERVER_REPLY <&9; then
+      return 1
+    fi
+  else
+    if [ "$RENDER_REPLY_READY" = "1" ]; then
+      read -r _ <&9 || true
+    fi
+    if [ ! -f "$STATUS_PATH" ]; then
+      SERVER_WAIT_DEADLINE=$(($(date +%s) + 30))
+      while [ ! -f "$STATUS_PATH" ]; do
+        if ! kill -0 "$RENDER_SERVER_PID" 2>/dev/null; then
+          return 1
+        fi
+        if [ "$RENDER_REPLY_READY" = "1" ]; then
+          read -r _ <&9 || true
+          [ -f "$STATUS_PATH" ] && break
+        fi
+        SERVER_WAIT_NOW=$(date +%s)
+        if [ "$SERVER_WAIT_NOW" -ge "$SERVER_WAIT_DEADLINE" ]; then
+          log_message "persistent renderer timed out; stopping server before fallback"
+          kill "$RENDER_SERVER_PID" 2>/dev/null
+          return 1
+        fi
+        sleep 1
+      done
+    fi
+    read -r SERVER_REPLY < "$STATUS_PATH" 2>/dev/null || true
+    rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  fi
   case "$SERVER_REPLY" in
     OK|OK\ *) return 0 ;;
     ERROR*) log_message "persistent renderer error: ${SERVER_REPLY#ERROR }" ;;
@@ -1112,15 +1248,13 @@ adjust_system_time() {
 
   if [ "$RENDER_SERVER_READY" = "1" ] && [ -n "$RENDER_SERVER_PID" ] && \
      kill -0 "$RENDER_SERVER_PID" 2>/dev/null; then
-    RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-    STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
-    rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+    alloc_render_status_path
     if (printf 'ADJUST\t%s\t%s\n' "$STATUS_PATH" "$OFFSET_SEC" >&8) 2>/dev/null && \
        wait_renderer_reply "$STATUS_PATH" >/dev/null 2>&1; then
-      rm -f "$STATUS_PATH"
+      [ "$STATUS_PATH" != "-" ] && rm -f "$STATUS_PATH"
       return 0
     fi
-    rm -f "$STATUS_PATH"
+    [ "$STATUS_PATH" != "-" ] && rm -f "$STATUS_PATH"
   fi
 
   if [ -x /mnt/us/koreader/luajit ]; then
@@ -1141,7 +1275,7 @@ run_persistent_renderer() {
   SERVER_HOUR_MODE="$8"
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  [ "$STATUS_PATH" != "-" ] && rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
 
   # Every request is below PIPE_BUF, so background preparation and foreground
   # display requests cannot be interleaved in the FIFO.
@@ -1182,7 +1316,7 @@ prepare_partial_frame() {
   PARTIAL_HOUR_MODE="$6"
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  [ "$STATUS_PATH" != "-" ] && rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
   if ! (printf 'PREPARE\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$STATUS_PATH" "$PARTIAL_ORIENTATION" "$PARTIAL_THEME" \
       "$PARTIAL_CURRENT_EPOCH" "$PARTIAL_EPOCH" "$PARTIAL_HOUR_MODE" >&8) 2>/dev/null; then
@@ -1199,11 +1333,9 @@ prepare_partial_frame() {
 
 display_partial_frame() {
   DISPLAY_EPOCH="$1"
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
   [ "$RENDER_SERVER_READY" = "1" ] || return 1
   [ -n "$RENDER_SERVER_PID" ] && kill -0 "$RENDER_SERVER_PID" 2>/dev/null || return 1
-  rm -f "$STATUS_PATH" "$STATUS_PATH.tmp"
+  alloc_render_status_path
   if ! (printf 'DISPLAY\t%s\t%s\n' "$STATUS_PATH" "$DISPLAY_EPOCH" >&8) 2>/dev/null; then
     return 1
   fi
@@ -1227,12 +1359,15 @@ display_partial_frame() {
   if is_uint "$DISPLAY_START_UPTIME_CS" && is_uint "$DISPLAY_END_UPTIME_CS" && \
      [ "$DISPLAY_END_UPTIME_CS" -ge "$DISPLAY_START_UPTIME_CS" ]; then
     DISPLAY_DURATION_MS=$(((DISPLAY_END_UPTIME_CS - DISPLAY_START_UPTIME_CS) * 10))
+    format_cs_into FMT_START_STR "$DISPLAY_START_UPTIME_CS"
+    format_cs_into FMT_END_STR "$DISPLAY_END_UPTIME_CS"
     if [ "$REFRESH_SCHEDULE_EPOCH" = "$DISPLAY_EPOCH" ] && is_uint "$REFRESH_BOUNDARY_UPTIME_CS"; then
       DISPLAY_START_OFFSET_MS=$(((DISPLAY_START_UPTIME_CS - REFRESH_BOUNDARY_UPTIME_CS) * 10))
       DISPLAY_END_OFFSET_MS=$(((DISPLAY_END_UPTIME_CS - REFRESH_BOUNDARY_UPTIME_CS) * 10))
-      log_message "minute: target=$DISPLAY_EPOCH kind=digits region=$PARTIAL_X $PARTIAL_Y $PARTIAL_WIDTH $PARTIAL_HEIGHT DIGITS $DISPLAY_CHANGED_DIGITS refresh_start=$(format_monotonic_centiseconds "$DISPLAY_START_UPTIME_CS") minute_boundary=$(format_monotonic_centiseconds "$REFRESH_BOUNDARY_UPTIME_CS") refresh_end=$(format_monotonic_centiseconds "$DISPLAY_END_UPTIME_CS") start_offset_ms=$DISPLAY_START_OFFSET_MS end_offset_ms=$DISPLAY_END_OFFSET_MS duration_ms=$DISPLAY_DURATION_MS fixed_ms=$PARTIAL_REFRESH_DURATION_MS rtc_late=${RTC_RESUME_LATENESS_SECONDS:-unknown}"
+      format_cs_into FMT_BOUNDARY_STR "$REFRESH_BOUNDARY_UPTIME_CS"
+      log_message "minute: target=$DISPLAY_EPOCH kind=digits region=$PARTIAL_X $PARTIAL_Y $PARTIAL_WIDTH $PARTIAL_HEIGHT DIGITS $DISPLAY_CHANGED_DIGITS refresh_start=$FMT_START_STR minute_boundary=$FMT_BOUNDARY_STR refresh_end=$FMT_END_STR start_offset_ms=$DISPLAY_START_OFFSET_MS end_offset_ms=$DISPLAY_END_OFFSET_MS duration_ms=$DISPLAY_DURATION_MS fixed_ms=$PARTIAL_REFRESH_DURATION_MS rtc_late=${RTC_RESUME_LATENESS_SECONDS:-unknown}"
     else
-      log_message "minute: target=$DISPLAY_EPOCH kind=digits region=$PARTIAL_X $PARTIAL_Y $PARTIAL_WIDTH $PARTIAL_HEIGHT DIGITS $DISPLAY_CHANGED_DIGITS refresh_start=$(format_monotonic_centiseconds "$DISPLAY_START_UPTIME_CS") minute_boundary=unknown refresh_end=$(format_monotonic_centiseconds "$DISPLAY_END_UPTIME_CS") duration_ms=$DISPLAY_DURATION_MS fixed_ms=$PARTIAL_REFRESH_DURATION_MS rtc_late=${RTC_RESUME_LATENESS_SECONDS:-unknown}"
+      log_message "minute: target=$DISPLAY_EPOCH kind=digits region=$PARTIAL_X $PARTIAL_Y $PARTIAL_WIDTH $PARTIAL_HEIGHT DIGITS $DISPLAY_CHANGED_DIGITS refresh_start=$FMT_START_STR minute_boundary=unknown refresh_end=$FMT_END_STR duration_ms=$DISPLAY_DURATION_MS fixed_ms=$PARTIAL_REFRESH_DURATION_MS rtc_late=${RTC_RESUME_LATENESS_SECONDS:-unknown}"
     fi
   else
     DISPLAY_END_CLOCK=$(scheduler_now 2>/dev/null)
@@ -1254,10 +1389,10 @@ run_renderer() {
 render_frame() {
   TARGET_EPOCH="$1"
   OUTPUT_PATH="$2"
-  rm -f "$OUTPUT_PATH"
+  [ -e "$OUTPUT_PATH" ] && rm -f "$OUTPUT_PATH"
   log_debug "rendering epoch $TARGET_EPOCH to $OUTPUT_PATH"
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  RENDER_STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
+  alloc_render_status_path
+  RENDER_STATUS_PATH="$STATUS_PATH"
   run_renderer "$RENDER_STATUS_PATH" "$OUTPUT_PATH" \
     "$ORIENTATION" "$THEME" "$TARGET_EPOCH" "$BATTERY_LEVEL" \
     "$HELP_VISIBLE" "$HOUR_MODE"
@@ -1323,12 +1458,15 @@ display_frame() {
   if is_uint "$DISPLAY_START_UPTIME_CS" && is_uint "$DISPLAY_END_UPTIME_CS" && \
      [ "$DISPLAY_END_UPTIME_CS" -ge "$DISPLAY_START_UPTIME_CS" ]; then
     DISPLAY_DURATION_MS=$(((DISPLAY_END_UPTIME_CS - DISPLAY_START_UPTIME_CS) * 10))
+    format_cs_into FMT_START_STR "$DISPLAY_START_UPTIME_CS"
+    format_cs_into FMT_END_STR "$DISPLAY_END_UPTIME_CS"
     if [ "$REFRESH_SCHEDULE_EPOCH" = "$DISPLAY_EPOCH" ] && is_uint "$REFRESH_BOUNDARY_UPTIME_CS"; then
       DISPLAY_START_OFFSET_MS=$(((DISPLAY_START_UPTIME_CS - REFRESH_BOUNDARY_UPTIME_CS) * 10))
       DISPLAY_END_OFFSET_MS=$(((DISPLAY_END_UPTIME_CS - REFRESH_BOUNDARY_UPTIME_CS) * 10))
-      log_message "frame: target=$DISPLAY_EPOCH kind=png battery=$DISPLAY_BATTERY refresh_start=$(format_monotonic_centiseconds "$DISPLAY_START_UPTIME_CS") minute_boundary=$(format_monotonic_centiseconds "$REFRESH_BOUNDARY_UPTIME_CS") refresh_end=$(format_monotonic_centiseconds "$DISPLAY_END_UPTIME_CS") start_offset_ms=$DISPLAY_START_OFFSET_MS end_offset_ms=$DISPLAY_END_OFFSET_MS duration_ms=$DISPLAY_DURATION_MS fixed_ms=$FULL_REFRESH_DURATION_MS"
+      format_cs_into FMT_BOUNDARY_STR "$REFRESH_BOUNDARY_UPTIME_CS"
+      log_message "frame: target=$DISPLAY_EPOCH kind=png battery=$DISPLAY_BATTERY refresh_start=$FMT_START_STR minute_boundary=$FMT_BOUNDARY_STR refresh_end=$FMT_END_STR start_offset_ms=$DISPLAY_START_OFFSET_MS end_offset_ms=$DISPLAY_END_OFFSET_MS duration_ms=$DISPLAY_DURATION_MS fixed_ms=$FULL_REFRESH_DURATION_MS"
     else
-      log_message "frame: target=$DISPLAY_EPOCH kind=png battery=$DISPLAY_BATTERY refresh_start=$(format_monotonic_centiseconds "$DISPLAY_START_UPTIME_CS") minute_boundary=none refresh_end=$(format_monotonic_centiseconds "$DISPLAY_END_UPTIME_CS") duration_ms=$DISPLAY_DURATION_MS fixed_ms=$FULL_REFRESH_DURATION_MS"
+      log_message "frame: target=$DISPLAY_EPOCH kind=png battery=$DISPLAY_BATTERY refresh_start=$FMT_START_STR minute_boundary=none refresh_end=$FMT_END_STR duration_ms=$DISPLAY_DURATION_MS fixed_ms=$FULL_REFRESH_DURATION_MS"
     fi
   else
     DISPLAY_END_CLOCK=$(scheduler_now 2>/dev/null)
@@ -1371,11 +1509,14 @@ start_next_frame_render() {
   NEXT_FRAME_READY=0
   NEXT_FRAME_KIND=""
   NEXT_FRAME_CHANGED_DIGITS=0
-  rm -f "$NEXT_FRAME" "$NEXT_RENDER_WORK" "$NEXT_RENDER_RESULT" \
-    "$NEXT_RENDER_PID_FILE" "$NEXT_FRAME_META"
+  if [ -e "$NEXT_FRAME" ] || [ -e "$NEXT_RENDER_WORK" ] || [ -e "$NEXT_RENDER_RESULT" ] || \
+     [ -e "$NEXT_RENDER_PID_FILE" ] || [ -e "$NEXT_FRAME_META" ]; then
+    rm -f "$NEXT_FRAME" "$NEXT_RENDER_WORK" "$NEXT_RENDER_RESULT" \
+      "$NEXT_RENDER_PID_FILE" "$NEXT_FRAME_META"
+  fi
   log_debug "pre-rendering next minute: target=$NEXT_FRAME_RENDER_EPOCH battery=$NEXT_FRAME_BATTERY"
-  RENDER_REQUEST_SEQUENCE=$((RENDER_REQUEST_SEQUENCE + 1))
-  NEXT_RENDER_STATUS_PATH="$RUNTIME_DIR/render-status-$$-$RENDER_REQUEST_SEQUENCE"
+  alloc_render_status_path
+  NEXT_RENDER_STATUS_PATH="$STATUS_PATH"
   NEXT_RENDER_MINUTE=$(((NEXT_FRAME_RENDER_EPOCH / 60) % 60))
   NEXT_RENDER_STEP=$((NEXT_FRAME_RENDER_EPOCH - CURRENT_FRAME_EPOCH))
   PARTIAL_ELIGIBLE=0
@@ -1482,7 +1623,9 @@ prepare_next_minute() {
   NEXT_FRAME_READY=0
   NEXT_FRAME_KIND=""
   NEXT_FRAME_CHANGED_DIGITS=0
-  rm -f "$NEXT_FRAME" "$NEXT_RENDER_RESULT" "$NEXT_FRAME_META"
+  if [ -e "$NEXT_FRAME" ] || [ -e "$NEXT_RENDER_RESULT" ] || [ -e "$NEXT_FRAME_META" ]; then
+    rm -f "$NEXT_FRAME" "$NEXT_RENDER_RESULT" "$NEXT_FRAME_META"
+  fi
   [ -n "$SYNC_PID" ] || start_next_frame_render "$BATTERY_OVERRIDE"
 }
 
@@ -1491,6 +1634,7 @@ publish_key_event() {
   mv "$KEY_EVENT_FILE.tmp" "$KEY_EVENT_FILE"
 }
 watch_keys() {
+  exec 8>&- 9<&- 2>/dev/null || true
   while [ ! -f "$EXIT_FILE" ]; do
     KEY=$(waitforkey)
     case "$KEY" in
@@ -1707,6 +1851,9 @@ try_rtc_suspend() {
       is_uint "$ACCUMULATED_SLEPT_SECONDS" || ACCUMULATED_SLEPT_SECONDS=0
       ACCUMULATED_SLEPT_SECONDS=$((ACCUMULATED_SLEPT_SECONDS + ACTUAL_SLEPT_SECONDS))
       echo "$ACCUMULATED_SLEPT_SECONDS" > "$RUNTIME_DIR/accumulated_slept" 2>/dev/null || true
+      if [ "$RTC_WOKE_EARLY" = "0" ] && [ "$ACTUAL_SLEPT_SECONDS" -ge 40 ]; then
+        record_rtc_resume_lateness "$RTC_RESUME_LATENESS_SECONDS"
+      fi
     fi
     CURRENT_VOLT=""
     [ -r "$RUNTIME_DIR/battery.volt" ] && read -r CURRENT_VOLT < "$RUNTIME_DIR/battery.volt" 2>/dev/null || true
@@ -1715,7 +1862,18 @@ try_rtc_suspend() {
       read -r TRIM_VAL < "$RUNTIME_DIR/adaptive_ppm.trim" 2>/dev/null || true
       is_uint "${TRIM_VAL#-}" && ADAPTIVE_PPM_TRIM="$TRIM_VAL"
     fi
-    EFFECTIVE_PPM=$(calc_effective_ppm "$CURRENT_VOLT" "$RTC_DRIFT_COMPENSATION_PPM" "$ADAPTIVE_PPM_TRIM")
+    compute_effective_ppm "$CURRENT_VOLT" "$RTC_DRIFT_COMPENSATION_PPM" "$ADAPTIVE_PPM_TRIM" 0
+    BASE_EFF_PPM="$EFF_PPM"
+    compute_effective_ppm "$CURRENT_VOLT" "$RTC_DRIFT_COMPENSATION_PPM" "$ADAPTIVE_PPM_TRIM" "$RTC_LATE_FF_PPM"
+    EFFECTIVE_PPM="$EFF_PPM"
+    APPLIED_FF_PPM=$((EFFECTIVE_PPM - BASE_EFF_PPM))
+    if [ "$ACTUAL_SLEPT_SECONDS" -gt 0 ] && [ "$APPLIED_FF_PPM" -ne 0 ]; then
+      is_uint "${ACCUMULATED_FF_MS#-}" || ACCUMULATED_FF_MS=0
+      is_uint "${ACCUMULATED_FF_REM#-}" || ACCUMULATED_FF_REM=0
+      FF_ADD_NUM=$((APPLIED_FF_PPM * ACTUAL_SLEPT_SECONDS + ACCUMULATED_FF_REM))
+      ACCUMULATED_FF_MS=$((ACCUMULATED_FF_MS + FF_ADD_NUM / 1000))
+      ACCUMULATED_FF_REM=$((FF_ADD_NUM % 1000))
+    fi
     if [ "$ACTUAL_SLEPT_SECONDS" -gt 0 ] && calc_drift_adjustment "$ACTUAL_SLEPT_SECONDS" "$EFFECTIVE_PPM"; then
       if [ "$DRIFT_ADJUST_SECONDS" -lt 0 ]; then
         adjust_system_time "$DRIFT_ADJUST_SECONDS"
@@ -1793,12 +1951,7 @@ wait_for_event_or_minute() {
       return
     fi
     IDLE_DEADLINE=$((LAST_INTERACTION_CLOCK + IDLE_SUSPEND_SECONDS))
-    EFFECTIVE_WAKE_LEAD="$RTC_WAKE_LEAD_SECONDS"
-    is_uint "${EFFECTIVE_PPM#-}" || EFFECTIVE_PPM=0
-    if [ "$EFFECTIVE_PPM" -lt -3000 ]; then
-      EFFECTIVE_WAKE_LEAD=$((RTC_WAKE_LEAD_SECONDS + 1))
-    fi
-    WAKE_CLOCK=$((NEXT_DISPLAY_CLOCK - EFFECTIVE_WAKE_LEAD))
+    WAKE_CLOCK=$((NEXT_DISPLAY_CLOCK - RTC_WAKE_LEAD_SECONDS))
     # Match try_rtc_suspend's >= 5s minimum alarm requirement (WAKE_CLOCK - NOW_CLOCK >= 5).
     LATEST_SUSPEND_CLOCK=$((WAKE_CLOCK - 4))
     if [ -z "$SYNC_PID" ] && ! next_render_in_progress && \
@@ -1895,6 +2048,7 @@ start_time_sync() {
   log_message "$SYNC_REASON time synchronization requested"
   flush_log_buffer
   (
+    exec 8>&- 9<&- 2>/dev/null || true
     LOG_BUFFER_ACTIVE=0
     trap 'wifi_set_enabled 0; exit 143' 1 2 15
     if time_sync_now "$SYNC_REASON"; then
@@ -2026,7 +2180,7 @@ main() {
   load_settings
   restore_persistent_adaptive_trim
   start_new_session_log
-  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS sync_timeout=${TIME_SYNC_TIMEOUT}s idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
+  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS sync_timeout=${TIME_SYNC_TIMEOUT}s idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s partial_ms=${PARTIAL_REFRESH_DURATION_MS} settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
   ORIGINAL_WIFI_STATE=$(wifi_get_enabled)
   case "$ORIGINAL_WIFI_STATE" in 0|1) ;; *) ORIGINAL_WIFI_STATE="" ;; esac
   log_message "startup: original Wi-Fi state=${ORIGINAL_WIFI_STATE:-unknown}"

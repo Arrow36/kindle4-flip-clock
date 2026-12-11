@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented here.
 
+## 2.6.7 - 2026-12-11
+
+Based on 213.70-hour (8.90-day, `100% / 4160mV -> 1% / 3427mV`, `0.463%/h` average drain, `5.36%` CPU awake duty cycle / `94.64%` deep sleep, `100%` partial-refresh hit rate across 12,609 ordinary minutes, `0` pre-boundary `:59:59` false aborts, `98.57%` `< 60s` clock accuracy) full-cycle empirical telemetry of v2.6.6 (`kfc.log`, 15,539 lines).
+
+### Fixed
+
+- **Removed Hour-Wide `EFFECTIVE_PPM < -3000` (`lead=3`) Oscillation & Awake-Time Trap (`wait_for_event_or_minute`)**:
+  - Empirical forensics across all 6 intervals (`767 minutes / 12.8h`) where `EFFECTIVE_PPM` dipped below `-3000 PPM` revealed a 100% (6/6) dual penalty: raising `EFFECTIVE_WAKE_LEAD` to `3s` while keeping `REFRESH_LEAD_SECONDS=2` left the main loop spinning in `pause_briefly` for an extra ~`0.9s` every minute (`3.49s/min` vs `3.00s/min` awake), and shifted the `echo mem` sub-second phase by `+2,500 PPM`, inducing persistent hourly limit-cycle oscillation across the `-3000 PPM` threshold (`-3147 <-> -2072 <-> -3086 <-> -1725 PPM`).
+  - Restored uniform `RTC_WAKE_LEAD_SECONDS` (`2s`) scheduling (`forward 1s` minutes under `lead=2` already achieve a `+120ms` median `start_offset_ms` across 612 measured events), eliminating both the limit-cycle oscillation and wasted awake time.
+
+### Added
+
+- **Real-Time `rtc_late` Phase-Flip Drift Feedforward (`record_rtc_resume_lateness` & `update_adaptive_drift_trim`)**:
+  - 9-day telemetry uncovered a strong linear correlation (`r = +0.8969` across 81 `lead=2` sync intervals, reproduced at `r = +0.737` on the prior 18h run) between hardware suspend/resume drift and interval mean `rtc_late` (`true_hw ~= +10466 * mean_rtc_late - 8183 PPM`), showing that abrupt `±5,000 PPM` regime shifts are caused by 1-second `mxc_rtc` phase locking and become observable via `rtc_late` within 15 minutes (hours before SNTP runs).
+  - Added integer EWMA (`1/16`) `rtc_late` tracking (`record_rtc_resume_lateness`) with a `200ms` deadband, `10`-sample warmup, and `K = 8500 PPM/s` feedforward clamped to `±6000 PPM`; shifts `>= 300ms` also reset `DRIFT_CONVERGED_STREAK=0` for timely top-of-the-hour verification, and `update_adaptive_drift_trim()` cleanly absorbs `AVG_FF_PPM` into `ADAPTIVE_PPM_TRIM` on sync without windup (offline replay on the 9-day log cut max error from `85.7s` to `43.6s` and lifted `< 60s` accuracy to `100.0%` with zero extra Wi-Fi syncs).
+- **Stalled `wifid` Recovery Nudge & Timeout `cmState` Diagnostics (`time_sync.sh`)**:
+  - 54 Wi-Fi timeouts accounted for `57.5%` (`1,404s / 2,442s`) of total RF airtime while `85.1%` (74/87) of healthy associations completed within `6–11s`.
+  - `wait_for_wifi()` now records `LAST_WIFI_STATE` (logged on timeout as `cmState=...`) and issues a single non-disruptive `wifi_nudge_connection()` (`enable 1` + `cmd ensureConnection wifi`) if `cmState` remains stuck in `NA`/`READY`/empty at `WAITED=12s` (never interrupting active `PENDING` associations).
+
+### Changed
+
+- **Zero-Tempfile Inline Reply-FIFO IPC & Per-Minute Hot-Path Fork Reduction (`render_server.lua`, `start.sh`)**:
+  - Ordinary minute refreshes accounted for `90.5%` (`37,336s / 41,242s`) of total CPU awake time. When `RENDER_REPLY_FIFO` (`fd 9`) is ready, `start.sh` now sends `STATUS_PATH="-"` so `render_server.lua` writes single-line responses directly over the reply FIFO, eliminating ~50,000 `/tmp/kfc/render-status-*` file create/rename/unlink cycles and ~100,000 `rm` forks per 9-day discharge while retaining file-based fallback when `RENDER_REPLY_READY=0`.
+  - Replaced 3 per-minute `$(format_monotonic_centiseconds)` subshells with zero-fork `format_cs_into`, split `calc_effective_ppm` into zero-fork `compute_effective_ppm`, guarded redundant `rm -f` calls in `prepare_next_minute` / `start_next_frame_render`, closed `fd 8/9` in background `watch_keys` / `start_time_sync` subshells, and simplified `sleep_until_monotonic_centiseconds()` to single-shot `usleep`.
+- **Refined Default Partial Refresh Settle Estimate (`PARTIAL_REFRESH_DURATION_MS=600`, Settings Schema v11)**:
+  - Lowered default `PARTIAL_REFRESH_DURATION_MS` from `800ms` to `600ms` (total settle hold `800ms` including the `200ms` discharge margin; auto-migrated from `800 -> 600` for `SETTINGS_VERSION < 11` while preserving custom values, and logged as `partial_ms=...` on startup), saving ~`0.20s/min` (~`43 min` over 9 days) and centering partial flips closer to `:00.00`.
+
 ## 2.6.6 - 2026-12-01
 
 Based on 219.20-hour (9.13-day, `100% -> 2%`, `0.447%/h` average drain, `5.22%` CPU awake duty cycle / `94.78%` deep sleep, `99.985%` partial-refresh hit rate across 12,929 ordinary minutes, `190ms` median PNG full refresh, launched directly after a Duokan `Exit 4` hot-switch) full-cycle empirical telemetry of v2.6.5 (`kfc.log`, 16,038 lines).
