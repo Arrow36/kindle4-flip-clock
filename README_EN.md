@@ -2,13 +2,27 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.7** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.6.8** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.6.8 (Restore 800ms ghost-free partial settle, add `rtc_late` hysteresis & tighten Wi-Fi timeout to 20s)
+
+Based on 188.83 hours (7.87 days, `80% -> 20%` lasted `164.0h` vs v2.6.6's `158.0h`, all-time lowest `4.84%` CPU awake duty cycle / `95.16%` deep sleep, `100.00%` `< 60s` and `97.01%` `<= 15s` clock accuracy across `78/78` syncs with `2.60s` median `|offset|`, `0` inline FIFO IPC errors across `11,141` minutes) of full-cycle empirical telemetry in v2.6.7 (`kfc.log`, 14,246 lines):
+
+1. **Restore Default `PARTIAL_REFRESH_DURATION_MS=800` (Settings Schema v12)**:
+   - **Rationale**: In winter temperatures, `600ms` (`800ms` total settle hold) occasionally cut off slower temperature-compensated E Ink partial waveforms on `echo mem`, leaving faint ghosting until the next hourly full refresh.
+   - **Implementation**: Restores default `PARTIAL_REFRESH_DURATION_MS=800` (`1000ms` total settle hold, validated ghost-free across 18 days on v2.6.5–v2.6.6), auto-migrating v11 `600 -> 800` defaults while preserving custom values.
+2. **Smoother `rtc_late` Feedforward with Hysteresis & `450ms` Regime-Shift Threshold (`record_rtc_resume_lateness`)**:
+   - **Rationale**: v2.6.7's `1/16` EWMA with a non-hysteretic `200ms` deadband and `300ms` streak-reset threshold achieved `100.0%` `< 60s` accuracy, but produced `754` chatter log lines and `24` unnecessary streak resets to 1-hour Wi-Fi syncs (`12.5 s/h` RF vs `11.4 s/h`).
+   - **Implementation**: Smoothed EWMA to **`1/24`**, added hysteresis (`RTC_LATE_FF_ACTIVE`: enter `>= 250ms`, exit `< 150ms`), and raised streak-reset threshold to **`>= 450ms`** (17-day offline replay cut chatter `85–88%` and unnecessary streak resets `94–97%` while preserving `100.0%` `< 60s` accuracy).
+3. **Tighten Default Wi-Fi Timeout Back to `20s` (`TIME_SYNC_TIMEOUT=20`, Settings Schema v12)**:
+   - **Rationale**: `cmState` telemetry revealed `56/56` (`100%`) timeouts stalled in `PENDING` while `163/165` (`98.8%`) successful associations across 17 combined days completed within `6–19s`.
+   - **Implementation**: Auto-migrates `TIME_SYNC_TIMEOUT` from `26s` back to **`20s`** (preserving custom values and `cmState` timeout diagnostics), saving ~`6s` of high-power RF airtime per timeout.
 
 ## What changed in 2.6.7 (8.90-day full-cycle telemetry: remove `lead=3` oscillation, real-time `rtc_late` feedforward, zero-tempfile IPC & `wifid` stall recovery)
 
@@ -372,12 +386,12 @@ The directional pad and right next-page key are currently unassigned.
 `kfc/settings.conf` contains:
 
 ```sh
-SETTINGS_VERSION=11
+SETTINGS_VERSION=12
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
 TIMEZONE=CST-8
-TIME_SYNC_TIMEOUT=26
+TIME_SYNC_TIMEOUT=20
 NTP_SERVERS="ntp1.aliyun.com ntp2.aliyun.com ntp.aliyun.com"
 AUTO_TIME_SYNC_INTERVAL_HOURS=2
 AUTO_TIME_CHECK_HOURLY=0
@@ -385,7 +399,7 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=600
+PARTIAL_REFRESH_DURATION_MS=800
 FULL_REFRESH_DURATION_MS=1400
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0

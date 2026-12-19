@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## 2.6.8 - 2026-12-19
+
+Based on 188.83-hour (7.87-day, `80% -> 20%` lasted `164.0h` vs v2.6.6's `158.0h`, `4.84%` CPU awake duty cycle / `95.16%` deep sleep — all-time lowest CPU awake, `100.00%` `< 60s` and `97.01%` `<= 15s` clock accuracy across `78/78` syncs with `2.60s` median `|offset|`, `0` inline FIFO IPC errors across `11,141` minutes) full-cycle empirical telemetry of v2.6.7 (`kfc.log`, 14,246 lines).
+
+### Fixed
+
+- **Restored `PARTIAL_REFRESH_DURATION_MS=800` to Eliminate Cold-Weather Partial Ghosting (Settings Schema v12)**:
+  - Lowering `PARTIAL_REFRESH_DURATION_MS` to `600ms` (`800ms` total settle hold) in v2.6.7 occasionally cut off slower winter temperature-compensated E Ink partial waveforms before completion, leaving faint ghosting on changed digits until the next hourly full refresh.
+  - Restored default `PARTIAL_REFRESH_DURATION_MS=800` (`1000ms` settle hold, previously validated ghost-free across 18 consecutive days on v2.6.5–v2.6.6), auto-migrating v11 defaults (`600 -> 800`) while preserving custom values.
+
+### Changed
+
+- **Smoother `rtc_late` Feedforward with Hysteresis & Higher Regime-Shift Threshold (`record_rtc_resume_lateness`)**:
+  - v2.6.7's `1/16` EWMA with a non-hysteretic `200ms` deadband and `300ms` streak-reset threshold achieved `100.0%` `< 60s` accuracy, but logged `754` feedforward chatter lines and triggered `24` unnecessary `DRIFT_CONVERGED_STREAK=0` resets back to 1-hour Wi-Fi syncs (`12.5 s/h` RF vs `11.4 s/h`).
+  - Smoothed the EWMA to `1/24`, added deadband hysteresis (`RTC_LATE_FF_ACTIVE`: enter `>= 250ms`, exit `< 150ms`), and raised the regime-shift streak-reset threshold to `>= 450ms` (17-day offline replay cut feedforward log chatter by `85–88%` and unnecessary streak resets by `94–97%` while preserving `100.0%` `< 60s` accuracy).
+- **Tightened Default Wi-Fi Timeout Back to `20s` (`TIME_SYNC_TIMEOUT=20`, Settings Schema v12)**:
+  - v2.6.7's new `cmState` telemetry revealed `56/56` (`100%`) timeouts stalled in `cmState=PENDING` and `78/78` (`100%`) successful connects completed within `6–19s` (`163/165 = 98.8%` across 17 combined days).
+  - Auto-migrates `TIME_SYNC_TIMEOUT` from `26s` back to `20s` (preserving custom values) to save ~`6s` of high-power RF airtime per failed attempt while retaining `cmState` timeout logging.
+
 ## 2.6.7 - 2026-12-11
 
 Based on 213.70-hour (8.90-day, `100% / 4160mV -> 1% / 3427mV`, `0.463%/h` average drain, `5.36%` CPU awake duty cycle / `94.64%` deep sleep, `100%` partial-refresh hit rate across 12,609 ordinary minutes, `0` pre-boundary `:59:59` false aborts, `98.57%` `< 60s` clock accuracy) full-cycle empirical telemetry of v2.6.6 (`kfc.log`, 15,539 lines).

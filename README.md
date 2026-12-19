@@ -2,13 +2,27 @@
 
 [English](README_EN.md) · 专为 Kindle 4 Non-Touch（K4NT）制作的 KUAL 全屏翻页时钟。
 
-**当前版本：2.6.7** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
+**当前版本：2.6.8** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
 
 ![kfc 预览](docs/preview.svg)
 
 它把闲置的 Kindle 4 变成一块墨水屏时钟：显示时间、公历日期、星期、农历和电量，并可通过实体按键直接切换方向、12/24 小时制和浅深色主题。
 
 > 当前版本采用“翻页钟外观 + 数字卡片缓存 + 下一分钟变化区域预生成”。普通分钟只更新发生变化的一至两个数字，不生成完整 PNG，也没有中间过渡帧。
+
+## 2.6.8 的主要修改（100% 分钟级零误差与 4.84% 最低唤醒纪录后的精细收口：恢复 800ms 消残影、`rtc_late` 滞回防抖与 20s 射频止损）
+
+基于 v2.6.7 连续运行 **188.83 小时（7.87 天，`80% -> 20%` 实际续航 `164.0h` 优于 v2.6.6 的 `158.0h`，CPU 唤醒占空比创历史新低 `4.84%` / 深度休眠 `95.16%`，`78/78` 次对时 `< 60s` 准确度首次达 `100.00%`、`≤ 15s` 达 `97.01%`、中位偏差仅 `2.60s`，`11,141` 分钟零临时文件管道 IPC 零报错）** 的完整周期遥测（`kfc.log`，14,246 行），针对冬季低温局刷偶发残影与额外 Wi-Fi 射频消耗做 3 项精准收口：
+
+1. **恢复默认 `PARTIAL_REFRESH_DURATION_MS=800` 根除冬季低温残影（配置自动迁移至 v12）**
+   - **修改理由**：v2.6.7 将局刷默认稳定窗口缩至 `600ms`（总等待 `800ms`）后，冬季低温下更慢的墨水屏温补波形偶发在收尾阶段被 `echo mem` 断电截断，留下直到下个整点全刷前一直存在的浅残影。
+   - **技术实现**：将默认 `PARTIAL_REFRESH_DURATION_MS` 恢复为经过 18 天零残影验证的 **`800ms`**（总稳定窗口 `1000ms`），自动迁移 v11 默认值 `600 -> 800` 并保留用户自定义值。
+2. **给 `rtc_late` 实时前馈增加平滑滤波与滞回防抖（`record_rtc_resume_lateness`）**
+   - **修改理由**：v2.6.7 的 `1/16` EWMA 与 `200ms` 无滞回死区、`300ms` 熔断门槛虽然实现了 100% `< 60s` 精度，但 8 天内产生了 754 条抖动日志并误重置 `DRIFT_CONVERGED_STREAK=0` 达 24 次，拉高了每小时 Wi-Fi 射频占比（`12.5 s/h` vs `11.4 s/h`）。
+   - **技术实现**：EWMA 平滑至 **`1/24`**、增加死区滞回（进入 `≥ 250ms`、退出 `< 150ms`）、`streak=0` 提前重校门槛提高至 **`≥ 450ms`**；17 天实机日志离线回放将前馈日志削减 **85–88%**、误重置削减 **94–97%**，同时保持 `100.0%` `< 60s` 准确度。
+3. **收紧默认 Wi-Fi 超时回 `20s` 减少无效射频损耗（配置自动迁移至 v12）**
+   - **修改理由**：v2.6.7 新增的 `cmState` 日志证实 `56/56`（100%）次超时全部卡在 `PENDING`，且近 17 天（v2.6.6 + v2.6.7）共 `165` 次成功连网中有 **`163/165`（98.8%）** 在 `6–19s` 内完成。
+   - **技术实现**：将默认 `TIME_SYNC_TIMEOUT` 从 `26s` 自动迁移回 **`20s`**（保留用户自定义值与 `cmState` 诊断日志），每次失败少烧 `6s` 高功耗射频。
 
 ## 2.6.7 的主要修改（8.90 天完整周期遥测驱动：根除 `lead=3` 漂移震荡、`rtc_late` 零 Wi-Fi 实时前馈、零临时文件管道 IPC 与 `wifid` 假死自救）
 
@@ -413,12 +427,12 @@
 配置文件位于 `kfc/settings.conf`：
 
 ```sh
-SETTINGS_VERSION=11
+SETTINGS_VERSION=12
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
 TIMEZONE=CST-8
-TIME_SYNC_TIMEOUT=26
+TIME_SYNC_TIMEOUT=20
 NTP_SERVERS="ntp1.aliyun.com ntp2.aliyun.com ntp.aliyun.com"
 AUTO_TIME_SYNC_INTERVAL_HOURS=2
 AUTO_TIME_CHECK_HOURLY=0
@@ -426,7 +440,7 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=600
+PARTIAL_REFRESH_DURATION_MS=800
 FULL_REFRESH_DURATION_MS=1400
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
@@ -447,7 +461,7 @@ LOG_MAX_BYTES=4194304
 - `AUTO_DRIFT_CALIBRATION`：`1` 启用基于整点 NTP 实测偏差的闭环自适应晶振漂移校准（支持正向与负向漂移自适应追踪）；`0` 仅使用静态基准估计
 - `IDLE_SUSPEND_SECONDS`：最后一次实体键后保持清醒的秒数，默认 15，允许 5–3600
 - `RTC_WAKE_LEAD_SECONDS`：分钟边界前提前唤醒的秒数，默认 2，允许 1–10
-- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 600 毫秒，允许 100–5000
+- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 800 毫秒，允许 100–5000
 - `FULL_REFRESH_DURATION_MS`：整点清屏重画预计可见耗时，默认 1400 毫秒，允许 100–5000
 - `BATTERY_REFRESH_SETTLE_SECONDS`：整点全刷后等待电量计稳定的秒数，默认 0（使用全刷前静置开路电压采样），允许 0–50
 - `DEBUG_LOG`：`1` 记录详细的渲染、RTC 和调度信息；默认 `0`

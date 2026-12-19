@@ -15,13 +15,13 @@ RTC_WAKE_LEAD_SECONDS=2
 TIME_SYNC_TIMEOUT=45
 PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 11 ]
+[ "$SETTINGS_VERSION" = 12 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_DRIFT_CALIBRATION" = 1 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 0 ]
 [ "$BATTERY_REFRESH_SETTLE_SECONDS" = 0 ]
-[ "$TIME_SYNC_TIMEOUT" = 26 ]
-[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
+[ "$TIME_SYNC_TIMEOUT" = 20 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 800 ]
 
 SETTINGS_VERSION=8
 RTC_WAKE_LEAD_SECONDS=2
@@ -29,27 +29,44 @@ AUTO_TIME_SYNC_INTERVAL_HOURS=6
 TIME_SYNC_TIMEOUT=20
 PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 11 ]
+[ "$SETTINGS_VERSION" = 12 ]
 [ "$RTC_WAKE_LEAD_SECONDS" = 2 ]
 [ "$AUTO_TIME_SYNC_INTERVAL_HOURS" = 2 ]
-[ "$TIME_SYNC_TIMEOUT" = 26 ]
-[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
+[ "$TIME_SYNC_TIMEOUT" = 20 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 800 ]
 
 SETTINGS_VERSION=9
 TIME_SYNC_TIMEOUT=30
 PARTIAL_REFRESH_DURATION_MS=800
 load_settings
-[ "$SETTINGS_VERSION" = 11 ]
+[ "$SETTINGS_VERSION" = 12 ]
 [ "$TIME_SYNC_TIMEOUT" = 30 ]
-[ "$PARTIAL_REFRESH_DURATION_MS" = 600 ]
-TIME_SYNC_TIMEOUT=26
+[ "$PARTIAL_REFRESH_DURATION_MS" = 800 ]
+TIME_SYNC_TIMEOUT=20
 
 SETTINGS_VERSION=10
 PARTIAL_REFRESH_DURATION_MS=700
 load_settings
-[ "$SETTINGS_VERSION" = 11 ]
+[ "$SETTINGS_VERSION" = 12 ]
 [ "$PARTIAL_REFRESH_DURATION_MS" = 700 ]
+
+SETTINGS_VERSION=11
+TIME_SYNC_TIMEOUT=26
 PARTIAL_REFRESH_DURATION_MS=600
+load_settings
+[ "$SETTINGS_VERSION" = 12 ]
+[ "$TIME_SYNC_TIMEOUT" = 20 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 800 ]
+
+SETTINGS_VERSION=11
+TIME_SYNC_TIMEOUT=30
+PARTIAL_REFRESH_DURATION_MS=700
+load_settings
+[ "$SETTINGS_VERSION" = 12 ]
+[ "$TIME_SYNC_TIMEOUT" = 30 ]
+[ "$PARTIAL_REFRESH_DURATION_MS" = 700 ]
+TIME_SYNC_TIMEOUT=20
+PARTIAL_REFRESH_DURATION_MS=800
 
 NEXT_FRAME_EPOCH=120
 NEXT_DISPLAY_CLOCK=120
@@ -64,11 +81,11 @@ sleep_until_monotonic_centiseconds() {
 
 prepare_refresh_release 119
 [ "$REFRESH_PROFILE_KIND" = digit1 ]
-[ "$REFRESH_DURATION_MS" = 600 ]
+[ "$REFRESH_DURATION_MS" = 800 ]
 [ "$REFRESH_BOUNDARY_UPTIME_CS" = 5100 ]
-[ "$REFRESH_PLANNED_START_UPTIME_CS" = 5070 ]
-[ "$TEST_SLEEP_TARGET" = 5070 ]
-[ "$(format_monotonic_centiseconds 5070)" = 50.70 ]
+[ "$REFRESH_PLANNED_START_UPTIME_CS" = 5060 ]
+[ "$TEST_SLEEP_TARGET" = 5060 ]
+[ "$(format_monotonic_centiseconds 5060)" = 50.60 ]
 format_cs_into TEST_FMT_CS 5005
 [ "$TEST_FMT_CS" = "50.05" ]
 format_cs_into TEST_FMT_CS 5070
@@ -79,7 +96,7 @@ if format_cs_into TEST_FMT_CS bad; then exit 1; fi
 NEXT_FRAME_CHANGED_DIGITS=2
 select_refresh_profile 120
 [ "$REFRESH_PROFILE_KIND" = digit2 ]
-[ "$REFRESH_DURATION_MS" = 600 ]
+[ "$REFRESH_DURATION_MS" = 800 ]
 
 NEXT_FRAME_KIND=png
 select_refresh_profile 120
@@ -462,19 +479,38 @@ fi
 [ "$PREPARED_MINUTE" = "1" ]
 [ "$NEXT_DISPLAY_CLOCK" = "3660" ]
 
-# Test rtc_late feedforward: deadband, positive/negative phase flip, streak reset, and trim absorption
+# Test rtc_late feedforward: 1/24 EWMA, 250/150ms hysteresis, 450ms streak reset, and trim absorption
 CALIBRATED_LATE_MILLI=500
 reset_rtc_late_tracking
 DRIFT_CONVERGED_STREAK=5
 # 9 samples of rtc_late=1 (below 10-sample warmup): feedforward stays 0
 for _ in 1 2 3 4 5 6 7 8 9; do record_rtc_resume_lateness 1; done
 [ "$INTERVAL_LATE_COUNT" = "9" ]
+[ "$RTC_LATE_FF_ACTIVE" = "0" ]
 [ "$RTC_LATE_FF_PPM" = "0" ]
 [ "$DRIFT_CONVERGED_STREAK" = "5" ]
-# Continue feeding rtc_late=1 until EWMA shifts >= 300ms above 500ms baseline
+# Continue feeding rtc_late=1 until EWMA crosses 250ms enter threshold (750ms) but stays < 450ms (950ms):
+# feedforward engages WITHOUT prematurely resetting DRIFT_CONVERGED_STREAK!
 for _ in 1 2 3 4 5 6 7 8 9 10 11; do record_rtc_resume_lateness 1; done
 [ "$INTERVAL_LATE_COUNT" = "20" ]
-[ "$RTC_LATE_FF_PPM" -gt 2500 ]
+[ "$RTC_LATE_FF_ACTIVE" = "1" ]
+[ "$RTC_LATE_FF_PPM" -gt 2100 ]
+[ "$DRIFT_CONVERGED_STREAK" = "5" ]
+# Hysteresis retention: drop recent slightly below 250ms (to ~200ms delta); must stay active until < 150ms
+RECENT_LATE_MILLI=715
+record_rtc_resume_lateness 0
+[ "$RTC_LATE_FF_ACTIVE" = "1" ]
+[ "$RTC_LATE_FF_PPM" -gt 1200 ]
+# Drop below 150ms exit threshold: deactivates cleanly
+RECENT_LATE_MILLI=640
+record_rtc_resume_lateness 0
+[ "$RTC_LATE_FF_ACTIVE" = "0" ]
+[ "$RTC_LATE_FF_PPM" = "0" ]
+# Large genuine phase shift (>= 450ms delta, e.g. rtc_late=2): resets DRIFT_CONVERGED_STREAK to 0
+RECENT_LATE_MILLI=940
+record_rtc_resume_lateness 2
+[ "$RTC_LATE_FF_ACTIVE" = "1" ]
+[ "$RTC_LATE_FF_PPM" -gt 3800 ]
 [ "$DRIFT_CONVERGED_STREAK" = "0" ]
 
 # Feedforward absorption into ADAPTIVE_PPM_TRIM on SNTP calibration (positive & negative)
