@@ -2,13 +2,23 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.8** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.6.9** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.6.9 (Fix hourly full-refresh ghosting with atomic `eips -f -g` & restore low-power 600ms partial settle)
+
+Based on v2.6.8 telemetry and visual confirmation that ghosting occurred specifically after **top-of-the-hour full refreshes** rather than ordinary `:01..:59` partial digit updates:
+
+1. **Atomic Hardware Full-Flash (`eips -f -g`) & Extended Full-Refresh Settle (`FULL_REFRESH_DURATION_MS=1800`, Settings Schema v13)**:
+   - **Rationale**: Running `eips -c` followed ~`90ms` later by non-flashing `eips -g` caused the two asynchronous waveforms to collide in `/dev/fb0` without triggering a hardware `GC16` flash, leaving ghosting until the next hour (especially on non-sync hours with a `1600ms` settle window in winter).
+   - **Implementation**: Replaces the two-command sequence with a single atomic `eips -f -g "$FRAME_PATH"` hardware full-flash call and raises default `FULL_REFRESH_DURATION_MS` from `1400ms` to **`1800ms`** (`2000ms` settle hold; ~`2.4s/day` extra awake, negligible battery cost), logging `full_ms=...` on startup.
+2. **Restore Low-Power `PARTIAL_REFRESH_DURATION_MS=600` (Settings Schema v13)**:
+   - **Implementation**: Restores default `PARTIAL_REFRESH_DURATION_MS=600` (`800ms` total partial settle hold, which delivered the all-time lowest `4.84%` CPU awake duty cycle on v2.6.7), auto-migrating v12 defaults while preserving custom values.
 
 ## What changed in 2.6.8 (Restore 800ms ghost-free partial settle, add `rtc_late` hysteresis & tighten Wi-Fi timeout to 20s)
 
@@ -386,7 +396,7 @@ The directional pad and right next-page key are currently unassigned.
 `kfc/settings.conf` contains:
 
 ```sh
-SETTINGS_VERSION=12
+SETTINGS_VERSION=13
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
@@ -399,8 +409,8 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=800
-FULL_REFRESH_DURATION_MS=1400
+PARTIAL_REFRESH_DURATION_MS=600
+FULL_REFRESH_DURATION_MS=1800
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304

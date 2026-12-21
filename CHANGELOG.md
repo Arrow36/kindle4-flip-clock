@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## 2.6.9 - 2026-12-21
+
+Based on 20.5-hour v2.6.8 real-world telemetry (`kfc.log`, 1,484 lines) and direct visual confirmation that faint ghosting occurred specifically **after top-of-the-hour full refreshes** (especially non-sync hours where `echo mem` ran right after the `1600ms` settle window) rather than on `:01..:59` partial digit updates.
+
+### Fixed
+
+- **Atomic Hardware Full-Flash Refresh (`eips -f -g`) & Extended Full-Refresh Settle (`FULL_REFRESH_DURATION_MS=1800`, Settings Schema v13)**:
+  - Previously, `full_refresh()` executed `eips -c` followed immediately (~`90ms` later) by non-flashing `eips -g "$FRAME_PATH"`. Once v2.6.5–v2.6.8 eliminated FUSE/fork stalls, both calls completed in `180–190ms` total — causing `eips -g` to overwrite `/dev/fb0` and submit a partial update while `eips -c`'s clear waveform was still running, leaving ghosting on dark-theme frames until the next hour.
+  - Replaced the two-command sequence with a single atomic hardware full-flash (`GC16`) call `eips -f -g "$FRAME_PATH"` and widened default `FULL_REFRESH_DURATION_MS` from `1400ms` to `1800ms` (`2000ms` total settle hold including the `200ms` discharge margin; adds only ~`2.4s/day` across non-sync hours).
+
+### Changed
+
+- **Restored Low-Power `PARTIAL_REFRESH_DURATION_MS=600` (Settings Schema v13)**:
+  - With ghosting confirmed to originate from top-of-the-hour `full_refresh()` rather than partial updates, restored default `PARTIAL_REFRESH_DURATION_MS=600` (`800ms` total partial settle hold, which achieved the all-time lowest `4.84%` CPU awake duty cycle / `95.16%` deep sleep on v2.6.7). Auto-migrates v12 defaults (`800 -> 600` partial, `1400 -> 1800` full) while preserving custom values, and logs `full_ms=...` on startup.
+
 ## 2.6.8 - 2026-12-19
 
 Based on 188.83-hour (7.87-day, `80% -> 20%` lasted `164.0h` vs v2.6.6's `158.0h`, `4.84%` CPU awake duty cycle / `95.16%` deep sleep — all-time lowest CPU awake, `100.00%` `< 60s` and `97.01%` `<= 15s` clock accuracy across `78/78` syncs with `2.60s` median `|offset|`, `0` inline FIFO IPC errors across `11,141` minutes) full-cycle empirical telemetry of v2.6.7 (`kfc.log`, 14,246 lines).

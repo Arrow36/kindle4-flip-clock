@@ -46,8 +46,8 @@ DRIFT_PPM_MIN=-8000
 DRIFT_PPM_MAX=12000
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=800
-FULL_REFRESH_DURATION_MS=1400
+PARTIAL_REFRESH_DURATION_MS=600
+FULL_REFRESH_DURATION_MS=1800
 BATTERY_REFRESH_SETTLE_SECONDS=0
 LAST_AUTO_SYNC_EPOCH=0
 LAST_AUTO_SYNC_ATTEMPT_EPOCH=0
@@ -66,7 +66,7 @@ ACCUMULATED_FF_MS=0
 ACCUMULATED_FF_REM=0
 LAST_SAMPLED_VOLTAGE=""
 SETTINGS_VERSION=""
-CURRENT_SETTINGS_VERSION=12
+CURRENT_SETTINGS_VERSION=13
 SETTINGS_MIGRATED=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
@@ -202,6 +202,10 @@ load_settings() {
       [ "$TIME_SYNC_TIMEOUT" = "26" ] && TIME_SYNC_TIMEOUT=20
       [ "$PARTIAL_REFRESH_DURATION_MS" = "600" ] && PARTIAL_REFRESH_DURATION_MS=800
     fi
+    if [ "$SETTINGS_VERSION" -lt 13 ]; then
+      [ "$PARTIAL_REFRESH_DURATION_MS" = "800" ] && PARTIAL_REFRESH_DURATION_MS=600
+      [ "$FULL_REFRESH_DURATION_MS" = "1400" ] && FULL_REFRESH_DURATION_MS=1800
+    fi
     SETTINGS_VERSION="$CURRENT_SETTINGS_VERSION"
     SETTINGS_MIGRATED=1
   fi
@@ -213,8 +217,8 @@ load_settings() {
   is_uint "$RTC_DRIFT_COMPENSATION_PPM" || RTC_DRIFT_COMPENSATION_PPM=0
   is_uint "$IDLE_SUSPEND_SECONDS" || IDLE_SUSPEND_SECONDS=15
   is_uint "$RTC_WAKE_LEAD_SECONDS" || RTC_WAKE_LEAD_SECONDS=2
-  is_uint "$PARTIAL_REFRESH_DURATION_MS" || PARTIAL_REFRESH_DURATION_MS=800
-  is_uint "$FULL_REFRESH_DURATION_MS" || FULL_REFRESH_DURATION_MS=1400
+  is_uint "$PARTIAL_REFRESH_DURATION_MS" || PARTIAL_REFRESH_DURATION_MS=600
+  is_uint "$FULL_REFRESH_DURATION_MS" || FULL_REFRESH_DURATION_MS=1800
   is_uint "$BATTERY_REFRESH_SETTLE_SECONDS" || BATTERY_REFRESH_SETTLE_SECONDS=0
   case "$DEBUG_LOG" in 0|1) ;; *) DEBUG_LOG=0 ;; esac
   case "$AUTO_TIME_CHECK_HOURLY" in 0|1) ;; *) AUTO_TIME_CHECK_HOURLY=0 ;; esac
@@ -1430,10 +1434,10 @@ render_current_frame() {
 }
 full_refresh() {
   FRAME_PATH="$1"
-  # Match the upstream refresh that is visibly effective on Kindle 4: clear
-  # the framebuffer first, then draw the complete PNG.
-  eips -c >/dev/null 2>&1
-  eips -g "$FRAME_PATH" >/dev/null 2>&1
+  # Use a single atomic hardware full-flash (GC16) update instead of `eips -c`
+  # followed by non-flashing `eips -g`, avoiding the ~90ms dual-waveform race
+  # that leaves faint ghosting across dark-theme frames until the next hour.
+  eips -f -g "$FRAME_PATH" >/dev/null 2>&1
 }
 display_frame() {
   FRAME_PATH="$1"
@@ -2191,7 +2195,7 @@ main() {
   load_settings
   restore_persistent_adaptive_trim
   start_new_session_log
-  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS sync_timeout=${TIME_SYNC_TIMEOUT}s idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s partial_ms=${PARTIAL_REFRESH_DURATION_MS} settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
+  log_message "startup: active settings: ppm=$RTC_DRIFT_COMPENSATION_PPM auto_check=$AUTO_TIME_CHECK_HOURLY auto_sync_interval=$AUTO_TIME_SYNC_INTERVAL_HOURS sync_timeout=${TIME_SYNC_TIMEOUT}s idle_suspend=${IDLE_SUSPEND_SECONDS}s wake_lead=${RTC_WAKE_LEAD_SECONDS}s partial_ms=${PARTIAL_REFRESH_DURATION_MS} full_ms=${FULL_REFRESH_DURATION_MS} settle=${BATTERY_REFRESH_SETTLE_SECONDS}s auto_drift=$AUTO_DRIFT_CALIBRATION trim=${ADAPTIVE_PPM_TRIM}ppm"
   ORIGINAL_WIFI_STATE=$(wifi_get_enabled)
   case "$ORIGINAL_WIFI_STATE" in 0|1) ;; *) ORIGINAL_WIFI_STATE="" ;; esac
   log_message "startup: original Wi-Fi state=${ORIGINAL_WIFI_STATE:-unknown}"

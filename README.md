@@ -2,13 +2,23 @@
 
 [English](README_EN.md) · 专为 Kindle 4 Non-Touch（K4NT）制作的 KUAL 全屏翻页时钟。
 
-**当前版本：2.6.8** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
+**当前版本：2.6.9** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
 
 ![kfc 预览](docs/preview.svg)
 
 它把闲置的 Kindle 4 变成一块墨水屏时钟：显示时间、公历日期、星期、农历和电量，并可通过实体按键直接切换方向、12/24 小时制和浅深色主题。
 
 > 当前版本采用“翻页钟外观 + 数字卡片缓存 + 下一分钟变化区域预生成”。普通分钟只更新发生变化的一至两个数字，不生成完整 PNG，也没有中间过渡帧。
+
+## 2.6.9 的主要修改（根治整点全刷残影并恢复 600ms 最低功耗局刷窗口）
+
+基于 v2.6.8 实机观察与日志定位（确认残影出现在**整点全刷后**而非普通分钟局刷），精准修复全刷竞态并拿回 v2.6.7 创下的 `4.84%` 最低唤醒功耗：
+
+1. **改用单条原子硬件全刷 `eips -f -g` 并放宽整点稳定等待至 `1800ms`（配置自动迁移至 v13）**
+   - **修改理由**：此前 `full_refresh()` 连续执行 `eips -c` 与不带 `-f` 的 `eips -g`，总耗时仅 `180–190ms`（间隔约 `90ms`），导致 `eips -g` 在清屏波形未完成时即覆写显存并以非闪烁局刷提交，造成双波形撞车；在不跑 Wi-Fi 同步的整点叠加 `1600ms` 冬季偏紧窗口，容易留下挂满一整小时的残影。
+   - **技术实现**：改为单条原子硬件全闪（`GC16`）指令 `eips -f -g "$FRAME_PATH"`，并将 `FULL_REFRESH_DURATION_MS` 默认值由 `1400ms` 提至 **`1800ms`**（总稳定窗口 `2000ms`，每天仅多约 `2.4s` 唤醒，对续航几乎零影响），同时在启动首行输出 `full_ms=...`。
+2. **恢复低功耗 `PARTIAL_REFRESH_DURATION_MS=600`（配置自动迁移至 v13）**
+   - **技术实现**：确认普通分钟局刷在 `600ms`（总稳定 `800ms`）下本身无残影后，自动将 v12 默认值迁移回 **`600ms`**（保留用户自定义值），恢复 `4.84%` 最低 CPU 唤醒占空比与更长续航。
 
 ## 2.6.8 的主要修改（100% 分钟级零误差与 4.84% 最低唤醒纪录后的精细收口：恢复 800ms 消残影、`rtc_late` 滞回防抖与 20s 射频止损）
 
@@ -427,7 +437,7 @@
 配置文件位于 `kfc/settings.conf`：
 
 ```sh
-SETTINGS_VERSION=12
+SETTINGS_VERSION=13
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
@@ -440,8 +450,8 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=800
-FULL_REFRESH_DURATION_MS=1400
+PARTIAL_REFRESH_DURATION_MS=600
+FULL_REFRESH_DURATION_MS=1800
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
 LOG_MAX_BYTES=4194304
@@ -461,8 +471,8 @@ LOG_MAX_BYTES=4194304
 - `AUTO_DRIFT_CALIBRATION`：`1` 启用基于整点 NTP 实测偏差的闭环自适应晶振漂移校准（支持正向与负向漂移自适应追踪）；`0` 仅使用静态基准估计
 - `IDLE_SUSPEND_SECONDS`：最后一次实体键后保持清醒的秒数，默认 15，允许 5–3600
 - `RTC_WAKE_LEAD_SECONDS`：分钟边界前提前唤醒的秒数，默认 2，允许 1–10
-- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 800 毫秒，允许 100–5000
-- `FULL_REFRESH_DURATION_MS`：整点清屏重画预计可见耗时，默认 1400 毫秒，允许 100–5000
+- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 600 毫秒，允许 100–5000
+- `FULL_REFRESH_DURATION_MS`：整点清屏重画预计可见耗时，默认 1800 毫秒，允许 100–5000
 - `BATTERY_REFRESH_SETTLE_SECONDS`：整点全刷后等待电量计稳定的秒数，默认 0（使用全刷前静置开路电压采样），允许 0–50
 - `DEBUG_LOG`：`1` 记录详细的渲染、RTC 和调度信息；默认 `0`
 - `LOG_MAX_BYTES`：`kfc.log` 最大字节数，默认 4194304
