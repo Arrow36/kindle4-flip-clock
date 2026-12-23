@@ -2,13 +2,22 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.9** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.6.10** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.6.10 (Two-phase deep-clean full refresh triggered after successful Wi-Fi time sync)
+
+Based on 57.88-hour v2.6.9 validation (`4.84%` CPU awake, `100%` of 26 syncs `< 25s`, `0` false `rtc_late` streak resets):
+
+1. **Two-Phase Deep-Clean Full Refresh (`eips -f -c` -> `sleep_ms 800` -> `eips -f -g`)**:
+   - Flashes the screen completely white first, waits `800ms` for the clear waveform to finish, then submits `eips -f -g` with `DISPLAY_SETTLE_DEADLINE_CS` anchored to `DISPLAY_END_UPTIME_CS`, eliminating residual dark-theme ghosting without waveform collision.
+2. **Trigger Full Refresh After Successful Wi-Fi Time Sync (Ordinary `:00` Uses Fast Partial Refresh)**:
+   - Moves automatic full refreshes from every `:00` to right after a successful Wi-Fi sync (reusing the existing `3.0s` post-Wi-Fi teardown window at zero extra battery cost). Ordinary `:00` transitions now use fast partial digit updates unless battery percentage, calendar date (`00:00`), or 12-hour `AM/PM` changes (which draw a smooth non-flashing `eips -g` PNG).
 
 ## What changed in 2.6.9 (Fix hourly full-refresh ghosting with atomic `eips -f -g` & restore low-power 600ms partial settle)
 

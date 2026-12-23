@@ -1120,11 +1120,7 @@ sleep_until_monotonic_centiseconds() {
 }
 select_refresh_profile() {
   REFRESH_EPOCH="$1"
-  REFRESH_MINUTE=$(((REFRESH_EPOCH / 60) % 60))
-  if [ "$REFRESH_MINUTE" -eq 0 ]; then
-    REFRESH_PROFILE_KIND=full
-    REFRESH_DURATION_MS="$FULL_REFRESH_DURATION_MS"
-  elif [ "$NEXT_FRAME_KIND" = "partial" ] && [ "$NEXT_FRAME_CHANGED_DIGITS" = "1" ]; then
+  if [ "$NEXT_FRAME_KIND" = "partial" ] && [ "$NEXT_FRAME_CHANGED_DIGITS" = "1" ]; then
     REFRESH_PROFILE_KIND=digit1
     REFRESH_DURATION_MS="$PARTIAL_REFRESH_DURATION_MS"
   elif [ "$NEXT_FRAME_KIND" = "partial" ]; then
@@ -1434,9 +1430,11 @@ render_current_frame() {
 }
 full_refresh() {
   FRAME_PATH="$1"
-  # Use a single atomic hardware full-flash (GC16) update instead of `eips -c`
-  # followed by non-flashing `eips -g`, avoiding the ~90ms dual-waveform race
-  # that leaves faint ghosting across dark-theme frames until the next hour.
+  # Two-phase deep clean on Kindle 4 eInkFB: flash white first and wait 800ms
+  # for the clear waveform to settle before drawing the full-flash PNG,
+  # preventing both the ~90ms dual-waveform collision and dark-theme ghosting.
+  eips -f -c >/dev/null 2>&1
+  sleep_ms 800
   eips -f -g "$FRAME_PATH" >/dev/null 2>&1
 }
 display_frame() {
@@ -1444,8 +1442,7 @@ display_frame() {
   FORCE_FULL="$2"
   DISPLAY_EPOCH="$3"
   DISPLAY_BATTERY="$4"
-  DISPLAY_MINUTE=$(((DISPLAY_EPOCH / 60) % 60))
-  if [ "$FORCE_FULL" = "1" ] || [ "$DISPLAY_MINUTE" -eq 0 ]; then
+  if [ "$FORCE_FULL" = "1" ]; then
     log_message "full refresh: $FRAME_PATH"
   fi
   if [ "$DEBUG_LOG" = "1" ]; then
@@ -1454,21 +1451,26 @@ display_frame() {
     log_debug "display start: target=$DISPLAY_EPOCH battery=$DISPLAY_BATTERY source=$CLOCK_SOURCE clock=${DISPLAY_START_CLOCK:-unknown} uptime=${DISPLAY_START_UPTIME:-unknown}"
   fi
   DISPLAY_START_UPTIME_CS=$(monotonic_centiseconds 2>/dev/null)
-  if [ "$FORCE_FULL" = "1" ] || [ "$DISPLAY_MINUTE" -eq 0 ]; then
+  if [ "$FORCE_FULL" = "1" ]; then
     full_refresh "$FRAME_PATH"
   else
     eips -g "$FRAME_PATH" >/dev/null 2>&1
   fi
   DISPLAY_END_UPTIME_CS=$(monotonic_centiseconds 2>/dev/null)
-  if [ "$FORCE_FULL" = "1" ] || [ "$DISPLAY_MINUTE" -eq 0 ]; then
+  if [ "$FORCE_FULL" = "1" ]; then
     SETTLE_HOLD_CS=$(((FULL_REFRESH_DURATION_MS + 200 + 9) / 10))
+    if is_uint "$DISPLAY_END_UPTIME_CS"; then
+      DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_END_UPTIME_CS + SETTLE_HOLD_CS))
+    elif is_uint "$DISPLAY_START_UPTIME_CS"; then
+      DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_START_UPTIME_CS + SETTLE_HOLD_CS))
+    fi
   else
     SETTLE_HOLD_CS=$(((PARTIAL_REFRESH_DURATION_MS + 200 + 9) / 10))
-  fi
-  if is_uint "$DISPLAY_START_UPTIME_CS"; then
-    DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_START_UPTIME_CS + SETTLE_HOLD_CS))
-  elif is_uint "$DISPLAY_END_UPTIME_CS"; then
-    DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_END_UPTIME_CS + SETTLE_HOLD_CS))
+    if is_uint "$DISPLAY_START_UPTIME_CS"; then
+      DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_START_UPTIME_CS + SETTLE_HOLD_CS))
+    elif is_uint "$DISPLAY_END_UPTIME_CS"; then
+      DISPLAY_SETTLE_DEADLINE_CS=$((DISPLAY_END_UPTIME_CS + SETTLE_HOLD_CS))
+    fi
   fi
   if is_uint "$DISPLAY_START_UPTIME_CS" && is_uint "$DISPLAY_END_UPTIME_CS" && \
      [ "$DISPLAY_END_UPTIME_CS" -ge "$DISPLAY_START_UPTIME_CS" ]; then
@@ -1534,8 +1536,17 @@ start_next_frame_render() {
   NEXT_RENDER_STATUS_PATH="$STATUS_PATH"
   NEXT_RENDER_MINUTE=$(((NEXT_FRAME_RENDER_EPOCH / 60) % 60))
   NEXT_RENDER_STEP=$((NEXT_FRAME_RENDER_EPOCH - CURRENT_FRAME_EPOCH))
+  DATE_OR_PERIOD_CHANGING=0
+  if [ "$NEXT_RENDER_MINUTE" -eq 0 ]; then
+    CUR_LOCAL_HOUR=$(date '+%H' 2>/dev/null) || CUR_LOCAL_HOUR=""
+    if [ "$CUR_LOCAL_HOUR" = "23" ]; then
+      DATE_OR_PERIOD_CHANGING=1
+    elif [ "$HOUR_MODE" = "12" ] && [ "$CUR_LOCAL_HOUR" = "11" ]; then
+      DATE_OR_PERIOD_CHANGING=1
+    fi
+  fi
   PARTIAL_ELIGIBLE=0
-  if [ "$HELP_VISIBLE" = "0" ] && [ "$NEXT_RENDER_MINUTE" -ne 0 ] && \
+  if [ "$HELP_VISIBLE" = "0" ] && [ "$DATE_OR_PERIOD_CHANGING" = "0" ] && \
      [ "$NEXT_RENDER_STEP" -eq 60 ] && \
      [ "$NEXT_FRAME_BATTERY" = "$CURRENT_FRAME_BATTERY" ] && \
      [ "$RENDER_SERVER_READY" = "1" ] && [ ! -f "$PARTIAL_DISABLED_FILE" ]; then
@@ -2298,13 +2309,19 @@ main() {
           if should_keep_displayed_frame_after_sync "$SYSTEM_NOW"; then
             # Current minute (or upcoming minute within 45s after a backward SNTP step)
             # is already on screen and this was an automatic sync or check.
-            # Align virtual schedule without flashing the display.
+            # Align virtual schedule and perform the post-sync full refresh to clear ghosting.
             NEXT_FRAME_EPOCH=$((CURRENT_FRAME_EPOCH + 60))
             NEXT_DISPLAY_CLOCK="$NEXT_FRAME_EPOCH"
             DRIFT_REMAINDER_MS=0
             REFRESH_BOUNDARY_UPTIME_CS=""
             REFRESH_PLANNED_START_UPTIME_CS=""
             log_message "virtual clock aligned: system=$SYSTEM_NOW current=$CURRENT_FRAME_EPOCH next=$NEXT_FRAME_EPOCH source=system display_clock=$NEXT_DISPLAY_CLOCK"
+            if [ "$SYNC_REASON" = "auto" ]; then
+              cancel_next_frame_render
+              if render_current_frame; then
+                display_frame "$CURRENT_FRAME" 1 "$CURRENT_FRAME_EPOCH" "$CURRENT_FRAME_BATTERY"
+              fi
+            fi
             prepare_next_minute
           else
             cancel_next_frame_render

@@ -81,12 +81,21 @@ TIME_SYNC_TIMEOUT=20
 PARTIAL_REFRESH_DURATION_MS=600
 FULL_REFRESH_DURATION_MS=1800
 
-# Test full_refresh uses single atomic `eips -f -g` call
+# Test full_refresh performs two-phase deep clean (`eips -f -c` -> 800ms settle -> `eips -f -g`)
 EIPS_CALLS=""
-eips() { EIPS_CALLS="${EIPS_CALLS}${EIPS_CALLS:+;}$*"; return 0; }
+eips() { EIPS_CALLS="${EIPS_CALLS}${EIPS_CALLS:+;}eips $*"; return 0; }
+sleep_ms() { EIPS_CALLS="${EIPS_CALLS}${EIPS_CALLS:+;}sleep_ms $1"; return 0; }
 full_refresh "/tmp/kfc/next.png"
-[ "$EIPS_CALLS" = "-f -g /tmp/kfc/next.png" ]
-unset -f eips
+[ "$EIPS_CALLS" = "eips -f -c;sleep_ms 800;eips -f -g /tmp/kfc/next.png" ]
+
+# Test display_frame only triggers full_refresh when FORCE_FULL=1 (not on ordinary :00 PNG)
+EIPS_CALLS=""
+display_frame "/tmp/kfc/next.png" 0 3600 80
+[ "$EIPS_CALLS" = "eips -g /tmp/kfc/next.png" ]
+EIPS_CALLS=""
+display_frame "/tmp/kfc/current.png" 1 3600 80
+[ "$EIPS_CALLS" = "eips -f -c;sleep_ms 800;eips -f -g /tmp/kfc/current.png" ]
+unset -f eips sleep_ms
 
 NEXT_FRAME_EPOCH=120
 NEXT_DISPLAY_CLOCK=120
@@ -114,12 +123,12 @@ if format_cs_into TEST_FMT_CS bad; then exit 1; fi
 [ "$TEST_FMT_CS" = "unknown" ]
 
 NEXT_FRAME_CHANGED_DIGITS=2
-select_refresh_profile 120
+select_refresh_profile 3600
 [ "$REFRESH_PROFILE_KIND" = digit2 ]
 [ "$REFRESH_DURATION_MS" = 600 ]
 
 NEXT_FRAME_KIND=png
-select_refresh_profile 120
+select_refresh_profile 3600
 [ "$REFRESH_PROFILE_KIND" = full ]
 [ "$REFRESH_DURATION_MS" = 1800 ]
 

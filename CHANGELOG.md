@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## 2.6.10 - 2026-12-24
+
+Based on 57.88-hour v2.6.9 real-world validation (`kfc.log`, 4,268 lines; `4.84%` CPU awake / `95.16%` deep sleep, `100%` of 26 auto-syncs `< 25s`, `0` false `rtc_late` streak resets) and visual observation that a single-pass `eips -f -g` full refresh could still occasionally leave faint dark-theme ghosting.
+
+### Changed
+
+- **Two-Phase Deep-Clean Full Refresh Triggered After Successful Wi-Fi Time Sync (`full_refresh`, `display_frame`, `main`)**:
+  - Replaced single-pass `eips -f -g` with a true two-phase deep clean on Kindle 4 `eink_fb`: `eips -f -c` (full white flash) -> `sleep_ms 800` (clear waveform settle) -> `eips -f -g "$FRAME_PATH"` (full-flash PNG redraw), anchoring `DISPLAY_SETTLE_DEADLINE_CS` to `DISPLAY_END_UPTIME_CS` so `echo mem` never truncates the second waveform.
+  - Moved automatic full-refresh triggering from every top-of-the-hour `:00` to **after successful Wi-Fi time synchronization** (overlapping naturally with the existing `3.0s` Wi-Fi teardown settle window at zero extra battery cost).
+  - Ordinary `:00` hour transitions now use fast partial digit updates when battery percentage and calendar date/period are unchanged, while midnight (`00:00`), `AM/PM` flips (in 12-hour mode), and hourly battery percentage changes still render a clean non-flashing PNG (`eips -g`).
+
 ## 2.6.9 - 2026-12-21
 
 Based on 20.5-hour v2.6.8 real-world telemetry (`kfc.log`, 1,484 lines) and direct visual confirmation that faint ghosting occurred specifically **after top-of-the-hour full refreshes** (especially non-sync hours where `echo mem` ran right after the `1600ms` settle window) rather than on `:01..:59` partial digit updates.
