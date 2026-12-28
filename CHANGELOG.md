@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here.
 
+## 2.7.0 - 2026-12-29
+
+Based on direct hardware photograph forensics (`00:18` full-height dark E-Ink source-line crosstalk / VCOM-droop banding aligned with digit strokes across the entire 600px column height).
+
+### Fixed
+
+- **Eliminated E-Ink Source-Line Crosstalk / VCOM-Droop Banding on Premature Suspend (`display_partial_frame`, `display_frame`, Settings Schema v14)**:
+  - Once v2.6.7 removed ~`300ms` of per-minute IPC/fork overhead, an `800ms` settle hold (`PARTIAL_REFRESH_DURATION_MS=600 + 200ms`) allowed `echo mem` to cut EPDC/PMIC power before the physical E-Ink waveform and charge-pump discharge completed, freezing full-height vertical crosstalk bands on dark-theme frames; additionally, `display_frame()` with `FORCE_FULL=0` (midnight `00:00` date redraw and hourly battery-% PNG via `eips -g`) mistakenly used the `800ms` partial settle hold for a full `600×800` framebuffer update.
+  - Restored default `PARTIAL_REFRESH_DURATION_MS=800` (auto-migrating v13 `600 -> 800` while preserving custom values) with a `400ms` EPDC/VCOM discharge margin (`1200ms` total partial settle hold, matching v2.6.6's 18-day zero-stripe real pre-suspend window).
+  - Updated `display_frame()` so **all** full-screen PNG updates (`FORCE_FULL=0` non-flashing `eips -g` as well as `FORCE_FULL=1` two-phase `full_refresh`) wait the full `FULL_REFRESH_DURATION_MS + 200ms` (`2000ms`) settle window before `echo mem`.
+
 ## 2.6.10 - 2026-12-24
 
 Based on 57.88-hour v2.6.9 real-world validation (`kfc.log`, 4,268 lines; `4.84%` CPU awake / `95.16%` deep sleep, `100%` of 26 auto-syncs `< 25s`, `0` false `rtc_late` streak resets) and visual observation that a single-pass `eips -f -g` full refresh could still occasionally leave faint dark-theme ghosting.

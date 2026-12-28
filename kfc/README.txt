@@ -1,4 +1,4 @@
-kfc (Kindle Flip Clock) 2.6.10
+kfc (Kindle Flip Clock) 2.7.0
 
 Requirements:
 - jailbroken Kindle 4 Non-Touch

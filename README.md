@@ -2,13 +2,23 @@
 
 [English](README_EN.md) · 专为 Kindle 4 Non-Touch（K4NT）制作的 KUAL 全屏翻页时钟。
 
-**当前版本：2.6.10** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
+**当前版本：2.7.0** · [下载最新版](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [更新记录](CHANGELOG.md)
 
 ![kfc 预览](docs/preview.svg)
 
 它把闲置的 Kindle 4 变成一块墨水屏时钟：显示时间、公历日期、星期、农历和电量，并可通过实体按键直接切换方向、12/24 小时制和浅深色主题。
 
 > 当前版本采用“翻页钟外观 + 数字卡片缓存 + 下一分钟变化区域预生成”。普通分钟只更新发生变化的一至两个数字，不生成完整 PNG，也没有中间过渡帧。
+
+## 2.7.0 的主要修改（彻底根除 EPDC 提前断电引发的全屏贯通深色条纹）
+
+基于实拍屏幕照片取证（`00:18` 出现贯通整个 600px 高度、与数字笔画列精准对齐的深色源极串扰 / VCOM 压降条纹），修复两处 `echo mem` 提前切断 EPDC 电荷泵供电的隐患：
+
+1. **局刷安全等待恢复至 `1200ms`（`PARTIAL_REFRESH_DURATION_MS=800` + `400ms` 泄放余量，配置自动迁移至 v14）**
+   - **修改理由**：v2.6.7 热路径去 fork 与零文件 IPC 提速约 `300ms` 后，原本的 `600 + 200 = 800ms` 稳定窗口在冬季低温下已紧贴 EPDC 物理波形与电荷泵泄放底线，容易在 `echo mem` 断电瞬间把源极列电压跌落定格成贯通全屏的深色条纹。
+   - **技术实现**：默认 `PARTIAL_REFRESH_DURATION_MS` 恢复为 **`800ms`**（自动迁移 v13 `600 -> 800`，保留自定义值），并将局刷电荷泵泄放余量提高至 `400ms`（总 `1200ms`，对齐 v2.6.6 连续 18 天零条纹时的真实断电间隔）。
+2. **修复 `display_frame()` 中 `FORCE_FULL=0` 整屏 `eips -g` 误用局刷 `800ms` 等待的 Bug**
+   - **技术实现**：跨日 `00:00` 与电量变化触发的整屏 `600×800` 无闪烁 PNG 更新（`FORCE_FULL=0`）改为与全刷一致使用 **`FULL_REFRESH_DURATION_MS + 200ms`（`2000ms`）** 稳定窗口，彻底杜绝零点跨日瞬间锁死贯通条纹。
 
 ## 2.6.10 的主要修改（两阶段深度清屏 + 全刷触发改为 Wi-Fi 成功对时后）
 
@@ -446,7 +456,7 @@
 配置文件位于 `kfc/settings.conf`：
 
 ```sh
-SETTINGS_VERSION=13
+SETTINGS_VERSION=14
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
@@ -459,7 +469,7 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=600
+PARTIAL_REFRESH_DURATION_MS=800
 FULL_REFRESH_DURATION_MS=1800
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
@@ -480,7 +490,7 @@ LOG_MAX_BYTES=4194304
 - `AUTO_DRIFT_CALIBRATION`：`1` 启用基于整点 NTP 实测偏差的闭环自适应晶振漂移校准（支持正向与负向漂移自适应追踪）；`0` 仅使用静态基准估计
 - `IDLE_SUSPEND_SECONDS`：最后一次实体键后保持清醒的秒数，默认 15，允许 5–3600
 - `RTC_WAKE_LEAD_SECONDS`：分钟边界前提前唤醒的秒数，默认 2，允许 1–10
-- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 600 毫秒，允许 100–5000
+- `PARTIAL_REFRESH_DURATION_MS`：普通分钟刷新预计可见耗时，默认 800 毫秒，允许 100–5000
 - `FULL_REFRESH_DURATION_MS`：整点清屏重画预计可见耗时，默认 1800 毫秒，允许 100–5000
 - `BATTERY_REFRESH_SETTLE_SECONDS`：整点全刷后等待电量计稳定的秒数，默认 0（使用全刷前静置开路电压采样），允许 0–50
 - `DEBUG_LOG`：`1` 记录详细的渲染、RTC 和调度信息；默认 `0`

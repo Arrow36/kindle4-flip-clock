@@ -2,13 +2,22 @@
 
 [中文说明](README.md) · A full-screen KUAL flip-clock-style display for the Kindle 4 Non-Touch (K4NT).
 
-**Current version: 2.6.10** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
+**Current version: 2.7.0** · [Download the latest release](https://github.com/Arrow36/kindle4-flip-clock/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![kfc preview](docs/preview.svg)
 
 The extension shows the time, Gregorian date, weekday, Chinese lunar date, and battery level. Screen orientation, 12/24-hour mode, and light/dark themes are controlled with the Kindle's physical keys while the clock is running.
 
 The current release caches digit cards, prepares only the changed part of the next minute, and publishes that region directly through the framebuffer without an animated transition.
+
+## What changed in 2.7.0 (Eliminate E-Ink source-line crosstalk banding from premature suspend)
+
+Based on direct hardware photograph forensics showing full-height dark E-Ink source-line crosstalk / VCOM-droop bands aligned with digit strokes:
+
+1. **Restore `1200ms` Partial Settle Hold (`PARTIAL_REFRESH_DURATION_MS=800` + `400ms` EPDC/VCOM margin, Settings Schema v14)**:
+   - After v2.6.7's zero-fork IPC removed ~`300ms` of implicit delay before `echo mem`, an `800ms` settle hold occasionally cut EPDC power mid-discharge in winter temperatures. Restores default `PARTIAL_REFRESH_DURATION_MS=800` (auto-migrating v13 `600 -> 800`, preserving custom values) with a `400ms` discharge margin (`1200ms` total), matching v2.6.6's 18-day stripe-free window.
+2. **Use Full `2000ms` Settle Hold for All Full-Screen PNG Updates (`display_frame`)**:
+   - Ensures `FORCE_FULL=0` full-screen `eips -g` updates (midnight `00:00` date change and hourly battery % updates) also wait `FULL_REFRESH_DURATION_MS + 200ms` (`2000ms`) before `echo mem`, instead of the short partial settle hold.
 
 ## What changed in 2.6.10 (Two-phase deep-clean full refresh triggered after successful Wi-Fi time sync)
 
@@ -405,7 +414,7 @@ The directional pad and right next-page key are currently unassigned.
 `kfc/settings.conf` contains:
 
 ```sh
-SETTINGS_VERSION=13
+SETTINGS_VERSION=14
 ORIENTATION=landscape_left
 HOUR_MODE=24
 THEME=dark
@@ -418,7 +427,7 @@ RTC_DRIFT_COMPENSATION_PPM=5400
 AUTO_DRIFT_CALIBRATION=1
 IDLE_SUSPEND_SECONDS=15
 RTC_WAKE_LEAD_SECONDS=2
-PARTIAL_REFRESH_DURATION_MS=600
+PARTIAL_REFRESH_DURATION_MS=800
 FULL_REFRESH_DURATION_MS=1800
 BATTERY_REFRESH_SETTLE_SECONDS=0
 DEBUG_LOG=0
